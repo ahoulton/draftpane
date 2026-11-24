@@ -10,29 +10,31 @@ const SHELL_URLS = [
 ];
 
 async function precacheShell() {
-  const cache = await caches.open(CACHE_NAME);
+  const indexResponse = await fetch('/', { cache: 'reload' });
+  if (!indexResponse.ok) {
+    throw new Error(`Failed to fetch app shell: ${indexResponse.status}`);
+  }
+
+  const html = await indexResponse.clone().text();
   const assetUrls = new Set(SHELL_URLS);
-  try {
-    const indexResponse = await fetch('/', { cache: 'reload' });
-    if (indexResponse.ok) {
-      await cache.put('/', indexResponse.clone());
-      const html = await indexResponse.text();
-      for (const match of html.matchAll(/["'](\/assets\/[^"']+)["']/g)) {
-        if (match[1]) assetUrls.add(match[1]);
-      }
-    }
-  } catch {
-    // Best effort if offline during installation.
+  for (const match of html.matchAll(/["'](\/assets\/[^"']+)["']/g)) {
+    if (match[1]) assetUrls.add(match[1]);
   }
   assetUrls.delete('/');
-  await Promise.allSettled(
+
+  const fetchedAssets = await Promise.all(
     [...assetUrls].map(async (url) => {
       const response = await fetch(url);
-      if (response.ok && response.type === 'basic') {
-        await cache.put(url, response);
+      if (!response.ok || response.type !== 'basic') {
+        throw new Error(`Failed to fetch shell asset ${url}: ${response.status}`);
       }
+      return [url, response];
     }),
   );
+
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put('/', indexResponse);
+  await Promise.all(fetchedAssets.map(([url, response]) => cache.put(url, response)));
 }
 
 self.addEventListener('install', (event) => {

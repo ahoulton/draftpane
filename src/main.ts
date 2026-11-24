@@ -269,25 +269,27 @@ async function leaveCurrent(): Promise<boolean> {
   return true;
 }
 
-async function openHandle(handle: FileSystemFileHandle): Promise<void> {
+async function openHandle(handle: FileSystemFileHandle, customName?: string): Promise<boolean> {
   if (!isMarkdownName(handle.name)) {
     notify(`“${handle.name}” isn’t a Markdown or text file`);
-    return;
+    return false;
   }
   let file: File;
   try {
     file = await handle.getFile();
   } catch (error) {
     notify(describeError(error));
-    return;
+    return false;
   }
-  if (!(await leaveCurrent())) return;
+  if (!(await leaveCurrent())) return false;
   const text = await file.text();
-  doc = { kind: 'file', handle, name: handle.name, lastModified: file.lastModified, savedText: text };
+  const name = customName ?? handle.name;
+  doc = { kind: 'file', handle, name, lastModified: file.lastModified, savedText: text };
   editor.load(text);
   watch(handle);
-  await rememberFile({ handle, name: handle.name });
+  await rememberFile({ handle, name });
   afterLoad();
+  return true;
 }
 
 function showDraft(id: string): void {
@@ -836,6 +838,7 @@ function setupChrome(): void {
     });
   }
   byId('install-app').addEventListener('click', () => {
+    installBanner.hidden = true;
     const resultPromise = installController.promptInstall();
     settingsPopover.hidePopover();
     void resultPromise.then((outcome) => {
@@ -907,15 +910,19 @@ async function restoreFileFromLastSession(): Promise<void> {
   const remembered = await recallFile();
   if (!remembered) return;
   const { handle, name } = remembered;
+  if (!isMarkdownName(handle.name)) {
+    await forgetFile();
+    notify(`“${handle.name}” isn’t a Markdown or text file`);
+    return;
+  }
   if (await ensureWritePermission(handle, false)) {
-    doc = { kind: 'file', handle, name, lastModified: 0, savedText: '' };
-    await openHandle(handle);
+    await openHandle(handle, name);
     return;
   }
   notify(`“${name}” was open — the browser needs permission to reopen it`, {
     label: 'Reopen',
     run: async () => {
-      if (await ensureWritePermission(handle, true)) await openHandle(handle);
+      if (await ensureWritePermission(handle, true)) await openHandle(handle, name);
     },
   });
 }
