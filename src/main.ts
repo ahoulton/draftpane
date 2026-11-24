@@ -1,8 +1,3 @@
-import '@fontsource-variable/inter/wght.css';
-import '@fontsource-variable/inter/wght-italic.css';
-import '@fontsource-variable/newsreader/wght.css';
-import '@fontsource-variable/newsreader/wght-italic.css';
-import '@fontsource-variable/jetbrains-mono/wght.css';
 import './styles.css';
 
 import { MarkdownEditor } from './editor';
@@ -12,9 +7,11 @@ import { debounce } from './debounce';
 import {
   DraftStore,
   clearBrowserData,
+  resolveModeForContent,
   loadSettings,
   saveSettings,
   storageBytes,
+  type DefaultModePreference,
   type Mode,
   type Settings,
   type ThemePreference,
@@ -33,6 +30,7 @@ import {
   supportsFileAccess,
   writeText,
 } from './files';
+import { createInstallController } from './pwa';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
 
 interface DraftDoc {
@@ -60,6 +58,8 @@ const settings: Settings = loadSettings(localStorage);
 const editor = new MarkdownEditor(byId('editor'), onDocChange);
 
 let doc: Doc = { kind: 'draft', id: store.active.id };
+let currentMode: Mode = 'write';
+let currentView: View = settings.defaultView;
 let saveState: SaveState = 'saved';
 let saveError: string | null = null;
 let diskWrite: Promise<void> = Promise.resolve();
@@ -77,8 +77,23 @@ const statsSoon = debounce(() => updateStats(), STATS_DEBOUNCE_MS);
 
 const fileButton = byId<HTMLButtonElement>('file-button');
 const popover = byId<HTMLDivElement>('file-popover');
+const settingsButton = byId<HTMLButtonElement>('settings-button');
+const settingsPopover = byId<HTMLDivElement>('settings-popover');
+const installBanner = byId('install-banner');
 const preview = byId('preview');
 
+const installController = createInstallController({
+  storage: localStorage,
+  onAvailabilityChange: () => refreshSettingsPopover(),
+  onPromptOnLoad: () => {
+    installBanner.hidden = false;
+  },
+  onInstalled: () => {
+    installBanner.hidden = true;
+    refreshSettingsPopover();
+    notify('DraftPane installed');
+  },
+});
 // ── Chrome: filename, status, footer ──────────────────────────────────────────
 
 function statusText(state: SaveState): string {
@@ -94,9 +109,9 @@ function setSaveState(state: SaveState, error?: string | null): void {
   byId('status-text').textContent = saveError ?? statusText(state);
   byId('file-name').textContent = displayName();
   byId('stat-mode').textContent =
-    settings.mode === 'read'
-      ? `Read${settings.view === 'raw' ? ' (Raw)' : ''}`
-      : `Write${settings.view === 'raw' ? ' (Raw)' : ''}`;
+    currentMode === 'read'
+      ? `Read${currentView === 'raw' ? ' (Raw)' : ''}`
+      : `Write${currentView === 'raw' ? ' (Raw)' : ''}`;
   document.title = `${displayName()} · DraftPane`;
 }
 
@@ -111,10 +126,11 @@ function updateStats(): void {
 }
 
 function afterLoad(): void {
+  currentMode = resolveModeForContent(editor.text, settings.defaultMode);
+  applyMode();
   updateStats();
-  refreshPreview();
   setSaveState(doc.kind === 'file' ? (fileDirty() ? 'dirty' : 'saved') : 'saved');
-  if (!popover.hidden) refreshPopover();
+  if (popover.matches(':popover-open')) refreshPopover();
 }
 
 function fileDirty(): boolean {
@@ -300,9 +316,13 @@ async function importAsDraft(file: File): Promise<void> {
 
 async function importFile(): Promise<void> {
   if (supportsFileAccess) {
-    const handle = await pickFileToOpen();
-    if (handle) await openHandle(handle);
-    return;
+    try {
+      const handle = await pickFileToOpen();
+      if (handle) await openHandle(handle);
+      return;
+    } catch {
+      // Fall back to <input type="file"> when showOpenFilePicker is unsupported at runtime.
+    }
   }
   const file = await chooseFileFallback();
   if (file) await importAsDraft(file);
@@ -405,9 +425,7 @@ async function deleteDraft(): Promise<void> {
   if (!confirmed) return;
   saveDraftSoon.cancel();
   store.remove(doc.id);
-  doc = { kind: 'draft', id: store.active.id };
-  editor.load(store.read(doc.id));
-  afterLoad();
+  showDraft(store.active.id);
 }
 
 async function clearBrowser(): Promise<void> {
@@ -508,38 +526,37 @@ async function resolveExternal(target: FileDoc, diskText: string): Promise<void>
 
 function applyMode(): void {
   const root = document.documentElement;
-  root.dataset.mode = settings.mode;
-  root.dataset.view = settings.view;
-  const formattedVisible = settings.mode === 'read' && settings.view === 'formatted';
+  root.dataset.mode = currentMode;
+  root.dataset.view = currentView;
+  const formattedVisible = currentMode === 'read' && currentView === 'formatted';
   preview.hidden = !formattedVisible;
   byId('editor').hidden = formattedVisible;
-  editor.present({ raw: settings.view === 'raw', readOnly: settings.mode === 'read' });
+  editor.present({ raw: currentView === 'raw', readOnly: currentMode === 'read' });
   if (formattedVisible) refreshPreview();
-  if (settings.mode === 'write') editor.focus();
+  if (currentMode === 'write') editor.focus();
   for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
-    option.setAttribute('aria-checked', option.dataset.mode === settings.mode ? 'true' : 'false');
+    option.setAttribute('aria-checked', option.dataset.mode === currentMode ? 'true' : 'false');
   }
   for (const option of document.querySelectorAll<HTMLButtonElement>('.view-option')) {
-    option.setAttribute('aria-checked', option.dataset.view === settings.view ? 'true' : 'false');
+    option.setAttribute('aria-checked', option.dataset.view === currentView ? 'true' : 'false');
   }
   setSaveState(saveState);
-  saveSettings(localStorage, settings);
 }
 
 function setMode(mode: Mode): void {
-  if (mode === settings.mode) return;
-  settings.mode = mode;
+  if (mode === currentMode) return;
+  currentMode = mode;
   applyMode();
 }
 
 function setView(view: View): void {
-  if (view === settings.view) return;
-  settings.view = view;
+  if (view === currentView) return;
+  currentView = view;
   applyMode();
 }
 
 function toggleMode(): void {
-  setMode(settings.mode === 'read' ? 'write' : 'read');
+  setMode(currentMode === 'read' ? 'write' : 'read');
 }
 
 function refreshPreview(): void {
@@ -555,6 +572,7 @@ function applyTheme(): void {
   const button = byId<HTMLButtonElement>('theme-button');
   button.setAttribute('aria-label', `Theme: ${settings.theme[0]!.toUpperCase()}${settings.theme.slice(1)}`);
   saveSettings(localStorage, settings);
+  if (settingsPopover.matches(':popover-open')) refreshSettingsPopover();
 }
 
 function cycleTheme(): void {
@@ -624,6 +642,43 @@ function positionPopover(): void {
   const left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8));
   popover.style.left = `${Math.round(left)}px`;
   popover.style.top = `${Math.round(anchor.bottom + 10)}px`;
+}
+
+function refreshSettingsPopover(): void {
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-theme]')) {
+    option.setAttribute('aria-checked', option.dataset.settingTheme === settings.theme ? 'true' : 'false');
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-mode]')) {
+    option.setAttribute('aria-checked', option.dataset.settingMode === settings.defaultMode ? 'true' : 'false');
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-view]')) {
+    option.setAttribute('aria-checked', option.dataset.settingView === settings.defaultView ? 'true' : 'false');
+  }
+  const installButton = byId<HTMLButtonElement>('install-app');
+  const installStatus = byId('install-status');
+  if (installController.isInstalled) {
+    installButton.textContent = 'Installed';
+    installButton.disabled = true;
+    installStatus.textContent = 'Installed as app';
+  } else if (installController.canPrompt) {
+    installButton.textContent = 'Install App';
+    installButton.disabled = false;
+    installStatus.textContent = 'Ready to install';
+  } else {
+    installButton.textContent = 'Install App';
+    installButton.disabled = false;
+    installStatus.textContent = 'Web App';
+  }
+}
+
+function positionSettingsPopover(): void {
+  const anchor = settingsButton.getBoundingClientRect();
+  const width = settingsPopover.offsetWidth || 320;
+  const height = settingsPopover.offsetHeight || 320;
+  const left = Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8));
+  const top = Math.max(8, anchor.top - height - 10);
+  settingsPopover.style.left = `${Math.round(left)}px`;
+  settingsPopover.style.top = `${Math.round(top)}px`;
 }
 
 // ── Drag & drop ───────────────────────────────────────────────────────────────
@@ -728,8 +783,9 @@ function setupChrome(): void {
     void exportFile();
   });
   byId('import-file').addEventListener('click', () => {
+    const pending = importFile();
     popover.hidePopover();
-    void importFile();
+    void pending;
   });
   byId('clear-browser').addEventListener('click', () => {
     popover.hidePopover();
@@ -738,6 +794,57 @@ function setupChrome(): void {
   byId('delete-draft').addEventListener('click', () => {
     popover.hidePopover();
     void deleteDraft();
+  });
+
+  settingsPopover.addEventListener('toggle', (event: ToggleEvent) => {
+    if (event.newState !== 'open') return;
+    refreshSettingsPopover();
+    positionSettingsPopover();
+  });
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-theme]')) {
+    option.addEventListener('click', () => {
+      settings.theme = option.dataset.settingTheme as ThemePreference;
+      applyTheme();
+    });
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-mode]')) {
+    option.addEventListener('click', () => {
+      settings.defaultMode = option.dataset.settingMode as DefaultModePreference;
+      saveSettings(localStorage, settings);
+      currentMode = resolveModeForContent(editor.text, settings.defaultMode);
+      applyMode();
+      refreshSettingsPopover();
+    });
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-view]')) {
+    option.addEventListener('click', () => {
+      settings.defaultView = option.dataset.settingView as View;
+      saveSettings(localStorage, settings);
+      currentView = settings.defaultView;
+      applyMode();
+      refreshSettingsPopover();
+    });
+  }
+  byId('install-app').addEventListener('click', () => {
+    const resultPromise = installController.promptInstall();
+    settingsPopover.hidePopover();
+    void resultPromise.then((outcome) => {
+      if (outcome === 'unavailable') {
+        notify(
+          installController.isInstalled
+            ? 'DraftPane is already installed as an app'
+            : 'Use your browser’s “Install” or “Add to Home Screen” menu to install DraftPane',
+        );
+      }
+    });
+  });
+  byId('install-accept').addEventListener('click', () => {
+    installBanner.hidden = true;
+    void installController.promptInstall();
+  });
+  byId('install-dismiss').addEventListener('click', () => {
+    installBanner.hidden = true;
+    installController.dismissPrompt();
   });
 
   window.addEventListener(
@@ -804,9 +911,8 @@ async function restoreFileFromLastSession(): Promise<void> {
 }
 
 applyTheme();
-applyMode();
 setupChrome();
+installController.register();
 editor.load(store.read(doc.id));
 afterLoad();
-if (settings.mode === 'write') editor.focus();
 void restoreFileFromLastSession();

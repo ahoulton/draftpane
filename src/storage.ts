@@ -11,18 +11,21 @@ interface DraftIndex {
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type Mode = 'read' | 'write';
+export type DefaultModePreference = 'auto' | Mode;
 export type View = 'formatted' | 'raw';
+export type AppInstallState = 'installed' | 'denied_by_user';
 
 export interface Settings {
   theme: ThemePreference;
-  mode: Mode;
-  view: View;
+  defaultMode: DefaultModePreference;
+  defaultView: View;
 }
 
 /** Every DraftPane key starts with this; `index.html` reads the settings key before first paint. */
 export const STORAGE_PREFIX = 'draftpane:';
 const INDEX_KEY = `${STORAGE_PREFIX}drafts`;
 const SETTINGS_KEY = `${STORAGE_PREFIX}settings`;
+const APP_INSTALL_KEY = `${STORAGE_PREFIX}app_install`;
 const contentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
 
 export const DEFAULT_DRAFT_NAME = 'untitled.md';
@@ -142,7 +145,7 @@ export class DraftStore {
   }
 }
 
-const DEFAULT_SETTINGS: Settings = { theme: 'system', mode: 'write', view: 'formatted' };
+const DEFAULT_SETTINGS: Settings = { theme: 'system', defaultMode: 'auto', defaultView: 'formatted' };
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
@@ -157,8 +160,12 @@ export function loadSettings(storage: Storage): Settings {
   }
   return {
     theme: oneOf(stored.theme, ['system', 'light', 'dark'], DEFAULT_SETTINGS.theme),
-    mode: oneOf(stored.mode, ['read', 'write'], DEFAULT_SETTINGS.mode),
-    view: oneOf(stored.view, ['formatted', 'raw'], DEFAULT_SETTINGS.view),
+    defaultMode: oneOf(stored.defaultMode, ['auto', 'read', 'write'], DEFAULT_SETTINGS.defaultMode),
+    defaultView: oneOf(
+      stored.defaultView ?? (stored as Record<string, unknown>).view,
+      ['formatted', 'raw'],
+      DEFAULT_SETTINGS.defaultView,
+    ),
   };
 }
 
@@ -167,6 +174,26 @@ export function saveSettings(storage: Storage, settings: Settings): void {
     storage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch {
     // Settings are a convenience; a full quota must not break the editor.
+  }
+}
+
+export function resolveModeForContent(text: string, preference: DefaultModePreference): Mode {
+  if (preference === 'auto') {
+    return text.trim() === '' ? 'write' : 'read';
+  }
+  return preference;
+}
+
+export function loadAppInstallState(storage: Storage): AppInstallState | null {
+  const value = storage.getItem(APP_INSTALL_KEY);
+  return value === 'installed' || value === 'denied_by_user' ? value : null;
+}
+
+export function saveAppInstallState(storage: Storage, state: AppInstallState): void {
+  try {
+    storage.setItem(APP_INSTALL_KEY, state);
+  } catch {
+    // App install state is a convenience; a full quota must not break the editor.
   }
 }
 

@@ -3,8 +3,11 @@ import {
   DEFAULT_DRAFT_NAME,
   DraftStore,
   clearBrowserData,
+  loadAppInstallState,
   loadSettings,
   nextUntitledName,
+  resolveModeForContent,
+  saveAppInstallState,
   saveSettings,
   storageBytes,
 } from '../src/storage';
@@ -120,14 +123,56 @@ describe('nextUntitledName', () => {
 describe('settings', () => {
   it('round-trips through storage', () => {
     const storage = freshStorage();
-    saveSettings(storage, { theme: 'dark', mode: 'read', view: 'raw' });
-    expect(loadSettings(storage)).toEqual({ theme: 'dark', mode: 'read', view: 'raw' });
+    saveSettings(storage, { theme: 'dark', defaultMode: 'read', defaultView: 'raw' });
+    expect(loadSettings(storage)).toEqual({ theme: 'dark', defaultMode: 'read', defaultView: 'raw' });
   });
 
   it('falls back to defaults on invalid values, keeping valid ones', () => {
     const storage = freshStorage();
-    storage.setItem('draftpane:settings', JSON.stringify({ theme: 'blue', mode: 'split', view: 'raw' }));
-    expect(loadSettings(storage)).toEqual({ theme: 'system', mode: 'write', view: 'raw' });
+    storage.setItem(
+      'draftpane:settings',
+      JSON.stringify({ theme: 'blue', defaultMode: 'split', defaultView: 'raw' }),
+    );
+    expect(loadSettings(storage)).toEqual({ theme: 'system', defaultMode: 'auto', defaultView: 'raw' });
+  });
+
+  it('migrates legacy view key without migrating legacy mode key', () => {
+    const storage = freshStorage();
+    storage.setItem('draftpane:settings', JSON.stringify({ theme: 'light', mode: 'write', view: 'raw' }));
+    expect(loadSettings(storage)).toEqual({ theme: 'light', defaultMode: 'auto', defaultView: 'raw' });
+  });
+});
+
+describe('resolveModeForContent', () => {
+  it('returns write for empty or whitespace-only content when preference is auto', () => {
+    expect(resolveModeForContent('', 'auto')).toBe('write');
+    expect(resolveModeForContent('   \n\t  ', 'auto')).toBe('write');
+  });
+
+  it('returns read for non-empty content when preference is auto', () => {
+    expect(resolveModeForContent('# Hello', 'auto')).toBe('read');
+  });
+
+  it('respects explicit read or write overrides regardless of content', () => {
+    expect(resolveModeForContent('', 'read')).toBe('read');
+    expect(resolveModeForContent('# Hello', 'write')).toBe('write');
+  });
+});
+
+describe('appInstallState', () => {
+  it('returns null when absent or invalid', () => {
+    const storage = freshStorage();
+    expect(loadAppInstallState(storage)).toBeNull();
+    storage.setItem('draftpane:app_install', 'unknown');
+    expect(loadAppInstallState(storage)).toBeNull();
+  });
+
+  it('round-trips installed and denied_by_user', () => {
+    const storage = freshStorage();
+    saveAppInstallState(storage, 'installed');
+    expect(loadAppInstallState(storage)).toBe('installed');
+    saveAppInstallState(storage, 'denied_by_user');
+    expect(loadAppInstallState(storage)).toBe('denied_by_user');
   });
 });
 
@@ -137,9 +182,11 @@ describe('clearBrowserData / storageBytes', () => {
     const store = new DraftStore(storage);
     store.write(store.active.id, 'content');
     storage.setItem('other-app:data', 'keep');
+    saveAppInstallState(storage, 'installed');
     clearBrowserData(storage);
     expect(storage.getItem('other-app:data')).toBe('keep');
     expect(storage.getItem('draftpane:drafts')).toBeNull();
+    expect(storage.getItem('draftpane:app_install')).toBeNull();
     expect(storageBytes(storage)).toBe(0);
   });
 

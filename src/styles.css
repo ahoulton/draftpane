@@ -1,9 +1,9 @@
 /* DraftPane — warm paper light theme, charcoal dark theme. */
 
 :root {
-  --font-sans: 'Inter Variable', system-ui, sans-serif;
-  --font-serif: 'Newsreader Variable', Georgia, serif;
-  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-serif: ui-serif, Georgia, Cambria, 'Times New Roman', serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --accent: #3b82f6;
   --radius: 10px;
@@ -457,12 +457,56 @@ body {
 .statusbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
   padding: 6px 20px;
   border-top: 1px solid var(--border);
   font-size: 12.5px;
   color: var(--fg-muted);
   background: var(--bg);
+}
+
+.statusbar-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.settings-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  cursor: pointer;
+  flex: none;
+}
+
+.settings-button:hover {
+  color: var(--fg);
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.settings-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .statusbar .divider {
@@ -490,6 +534,49 @@ body {
 
 .popover:popover-open {
   display: block;
+}
+
+.settings-popover {
+  width: min(320px, calc(100vw - 16px));
+}
+
+.setting-group {
+  display: flex;
+  width: 100%;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  gap: 2px;
+}
+
+.setting-option {
+  flex: 1;
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-muted);
+  background: none;
+  cursor: pointer;
+  text-align: center;
+}
+
+.setting-option[aria-checked='true'] {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.setting-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .section {
@@ -710,6 +797,33 @@ body {
   z-index: 40;
 }
 
+.install-banner {
+  position: fixed;
+  bottom: 52px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-raised);
+  color: var(--fg);
+  box-shadow: var(--shadow-pop);
+  font-size: 13.5px;
+  z-index: 40;
+}
+
+.install-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
 .drop-overlay {
   position: fixed;
   inset: 0;
@@ -756,5 +870,15 @@ body {
   .preview {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .statusbar {
+    padding: 6px 12px;
+  }
+
+  .install-banner {
+    right: 12px;
+    left: 12px;
+    max-width: none;
   }
 }
