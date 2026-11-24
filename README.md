@@ -12,8 +12,9 @@ Live at [draftpane.houlton.dev](https://draftpane.houlton.dev).
 - **Read mode** — full formatted preview (<kbd>Ctrl/Cmd+E</kbd> toggles), with a **Raw** switch to see the plain Markdown source instead.
 - **File Details popover** — rename (via `handle.move()` on disk, visual-only otherwise), Change Location (Save As), link status, drafts, import/export, storage usage, danger zone.
 - **Stats** — live word count and reading time in the footer.
-- **Themes** — system, light, and dark, with a pre-paint inline script so dark mode never flashes.
-- **Self-hosted fonts** — Inter (UI), Newsreader (reading), JetBrains Mono (raw view) via Fontsource. No Google Fonts requests.
+- **Themes & Settings** — system, light, and dark themes (with a pre-paint inline script so dark mode never flashes), plus a bottom-right Settings menu for theme, default mode (`Auto` opens empty docs in Write and non-empty docs in Read), default view, and app installation.
+- **System fonts** — native system sans, serif, and monospace stacks with zero external or bundled font downloads.
+- **Chrome / PWA installable** — includes a web app manifest and service worker so Chrome can prompt to install DraftPane as a standalone app (or manually from Settings).
 - **Sanitized HTML** — markdown-it output runs through DOMPurify; external links get `rel="noopener"`.
 
 ## Development
@@ -52,7 +53,8 @@ All `localStorage` keys are namespaced `draftpane:*`:
 | --- | --- |
 | `draftpane:drafts` | Index: `{"activeId", "drafts":[{"id","name","updatedAt"}]}` |
 | `draftpane:draft:<id>` | One draft's text body |
-| `draftpane:settings` | `{"theme","mode","view"}` |
+| `draftpane:settings` | `{"theme","defaultMode","defaultView"}` |
+| `draftpane:app_install` | `"installed"` or `"denied_by_user"` |
 | IDB `draftpane` store | Remembered disk-file handle for session restore |
 
 "Clear from Browser" removes every `draftpane:*` key and the IDB entry.

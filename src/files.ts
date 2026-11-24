@@ -24,7 +24,7 @@ function isAbort(error: unknown): boolean {
 /** Resolves null when the user cancels the picker. */
 export async function pickFileToOpen(): Promise<FileSystemFileHandle | null> {
   try {
-    const [handle] = await window.showOpenFilePicker!({ types: PICKER_TYPES, excludeAcceptAllOption: true, id: PICKER_ID });
+    const [handle] = await window.showOpenFilePicker!({ types: PICKER_TYPES, excludeAcceptAllOption: false, id: PICKER_ID });
     return handle ?? null;
   } catch (error) {
     if (isAbort(error)) return null;
@@ -81,15 +81,60 @@ export function downloadText(name: string, text: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+let pendingFallback: { input: HTMLInputElement; cancel: () => void } | null = null;
+
 /** `<input type="file">` fallback for browsers without File System Access. Resolves null on cancel. */
 export function chooseFileFallback(): Promise<File | null> {
-  const { promise, resolve } = Promise.withResolvers<File | null>();
+  pendingFallback?.cancel();
+
+  const { promise, resolve, reject } = Promise.withResolvers<File | null>();
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = ACCEPT;
-  input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true });
-  input.addEventListener('cancel', () => resolve(null), { once: true });
-  input.click();
+  input.hidden = true;
+  input.style.display = 'none';
+  if (!/Android/i.test(navigator.userAgent)) {
+    input.accept = ACCEPT;
+  }
+
+  let settled = false;
+  const cleanup = (): void => {
+    input.removeEventListener('change', onChange);
+    input.removeEventListener('cancel', onCancel);
+    input.remove();
+    if (pendingFallback?.input === input) {
+      pendingFallback = null;
+    }
+  };
+
+  const finish = (file: File | null): void => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    resolve(file);
+  };
+
+  const onChange = (): void => {
+    finish(input.files?.[0] ?? null);
+  };
+
+  const onCancel = (): void => {
+    finish(null);
+  };
+
+  input.addEventListener('change', onChange);
+  input.addEventListener('cancel', onCancel);
+
+  pendingFallback = { input, cancel: () => finish(null) };
+  document.body.append(input);
+  try {
+    input.click();
+  } catch (error) {
+    if (!settled) {
+      settled = true;
+      cleanup();
+      reject(error);
+    }
+  }
   return promise;
 }
 

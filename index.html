@@ -11,6 +11,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <script>
       // Apply the saved theme before first paint to avoid a light/dark flash.
       try {
@@ -52,8 +53,8 @@
             </button>
           </div>
           <div class="view-switch" role="radiogroup" aria-label="View">
-            <button type="button" role="radio" class="view-option" data-view="raw" aria-checked="false">Raw File</button>
             <button type="button" role="radio" class="view-option" data-view="formatted" aria-checked="true">Formatted</button>
+            <button type="button" role="radio" class="view-option" data-view="raw" aria-checked="false">Raw File</button>
           </div>
         </div>
       </header>
@@ -63,12 +64,28 @@
         <article id="preview" class="preview" hidden></article>
       </main>
 
-      <footer class="statusbar" aria-live="polite">
-        <span>Words: <span id="stat-words">0</span></span>
-        <span class="divider" aria-hidden="true"></span>
-        <span>Time: <span id="stat-time">0</span> min read</span>
-        <span class="divider" aria-hidden="true"></span>
-        <span>Mode: <span id="stat-mode">Write</span></span>
+      <footer class="statusbar">
+        <div class="statusbar-stats" aria-live="polite">
+          <span>Words: <span id="stat-words">0</span></span>
+          <span class="divider" aria-hidden="true"></span>
+          <span>Time: <span id="stat-time">0</span> min read</span>
+          <span class="divider" aria-hidden="true"></span>
+          <span>Mode: <span id="stat-mode">Write</span></span>
+        </div>
+        <button
+          type="button"
+          id="settings-button"
+          class="settings-button"
+          popovertarget="settings-popover"
+          aria-haspopup="dialog"
+          aria-label="Settings"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+          <span>Settings</span>
+        </button>
       </footer>
     </div>
 
@@ -124,6 +141,43 @@
       </section>
     </div>
 
+    <div id="settings-popover" class="popover settings-popover" popover role="dialog" aria-label="Settings">
+      <section class="section">
+        <h2 class="section-label">Theme</h2>
+        <div class="setting-group" role="radiogroup" aria-label="Theme">
+          <button type="button" role="radio" class="setting-option" data-setting-theme="system" aria-checked="true">System</button>
+          <button type="button" role="radio" class="setting-option" data-setting-theme="light" aria-checked="false">Light</button>
+          <button type="button" role="radio" class="setting-option" data-setting-theme="dark" aria-checked="false">Dark</button>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-label">Default Mode</h2>
+        <div class="setting-group" role="radiogroup" aria-label="Default Mode">
+          <button type="button" role="radio" class="setting-option" data-setting-mode="auto" aria-checked="true">Auto</button>
+          <button type="button" role="radio" class="setting-option" data-setting-mode="read" aria-checked="false">Read</button>
+          <button type="button" role="radio" class="setting-option" data-setting-mode="write" aria-checked="false">Write</button>
+        </div>
+        <p class="hint">Auto opens empty files in Write mode and files with text in Read mode.</p>
+      </section>
+
+      <section class="section">
+        <h2 class="section-label">Default View</h2>
+        <div class="setting-group" role="radiogroup" aria-label="Default View">
+          <button type="button" role="radio" class="setting-option" data-setting-view="formatted" aria-checked="true">Formatted</button>
+          <button type="button" role="radio" class="setting-option" data-setting-view="raw" aria-checked="false">Raw File</button>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-label">App</h2>
+        <div class="row row-between">
+          <span id="install-status" class="value">Web App</span>
+          <button type="button" id="install-app" class="btn">Install App</button>
+        </div>
+      </section>
+    </div>
+
     <dialog id="confirm-dialog" class="dialog">
       <form method="dialog">
         <h2 id="confirm-title" class="dialog-title"></h2>
@@ -137,5 +191,12 @@
 
     <div id="drop-overlay" class="drop-overlay" hidden><span>Drop to open</span></div>
     <div id="toast" class="toast" role="status" hidden></div>
+    <div id="install-banner" class="install-banner" role="dialog" aria-label="Install DraftPane" hidden>
+      <span>Install DraftPane as an app for quicker access.</span>
+      <div class="install-banner-actions">
+        <button type="button" id="install-dismiss" class="btn">Not now</button>
+        <button type="button" id="install-accept" class="btn btn-primary">Install</button>
+      </div>
+    </div>
   </body>
 </html>
