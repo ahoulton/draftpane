@@ -1,0 +1,812 @@
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/inter/wght-italic.css';
+import '@fontsource-variable/newsreader/wght.css';
+import '@fontsource-variable/newsreader/wght-italic.css';
+import '@fontsource-variable/jetbrains-mono/wght.css';
+import './styles.css';
+
+import { MarkdownEditor } from './editor';
+import { renderMarkdown } from './render';
+import { countWords, readingMinutes } from './stats';
+import { debounce } from './debounce';
+import {
+  DraftStore,
+  clearBrowserData,
+  loadSettings,
+  saveSettings,
+  storageBytes,
+  type Mode,
+  type Settings,
+  type ThemePreference,
+  type View,
+} from './storage';
+import {
+  downloadText,
+  ensureWritePermission,
+  forgetFile,
+  isFileHandle,
+  pickFileToOpen,
+  pickSaveTarget,
+  recallFile,
+  rememberFile,
+  chooseFileFallback,
+  supportsFileAccess,
+  writeText,
+} from './files';
+import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
+
+interface DraftDoc {
+  kind: 'draft';
+  id: string;
+}
+interface FileDoc {
+  kind: 'file';
+  handle: FileSystemFileHandle;
+  /** DraftPane name; the on-disk name stays whatever `handle.name` is. */
+  name: string;
+  lastModified: number;
+  /** On-disk content at the last write or read; drives the dirty check. */
+  savedText: string;
+}
+type Doc = DraftDoc | FileDoc;
+type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
+
+const DRAFT_AUTOSAVE_MS = 400;
+const DISK_AUTOSAVE_MS = 1000;
+const STATS_DEBOUNCE_MS = 150;
+
+const store = new DraftStore(localStorage);
+const settings: Settings = loadSettings(localStorage);
+const editor = new MarkdownEditor(byId('editor'), onDocChange);
+
+let doc: Doc = { kind: 'draft', id: store.active.id };
+let saveState: SaveState = 'saved';
+let saveError: string | null = null;
+let diskWrite: Promise<void> = Promise.resolve();
+/** True from the moment a disk write is queued until its chain settles. */
+let diskWritePending = false;
+let watcher: FileSystemObserver | null = null;
+let watcherActive = false;
+let resolvingExternal = false;
+let clearingBrowser = false;
+const saveDraftSoon = debounce(() => saveDraft(), DRAFT_AUTOSAVE_MS);
+const saveDiskSoon = debounce(() => {
+  void saveDisk();
+}, DISK_AUTOSAVE_MS);
+const statsSoon = debounce(() => updateStats(), STATS_DEBOUNCE_MS);
+
+const fileButton = byId<HTMLButtonElement>('file-button');
+const popover = byId<HTMLDivElement>('file-popover');
+const preview = byId('preview');
+
+// ── Chrome: filename, status, footer ──────────────────────────────────────────
+
+function statusText(state: SaveState): string {
+  if (doc.kind === 'draft') {
+    return { saved: 'Saved to Browser', dirty: 'Unsaved changes', saving: 'Saving…', error: 'Save failed' }[state];
+  }
+  return { saved: 'Synced to Disk', dirty: 'Unsaved changes', saving: 'Saving…', error: 'Save failed' }[state];
+}
+
+function setSaveState(state: SaveState, error?: string | null): void {
+  saveState = state;
+  saveError = state === 'error' ? (error ?? 'Something went wrong') : null;
+  byId('status-text').textContent = saveError ?? statusText(state);
+  byId('file-name').textContent = displayName();
+  byId('stat-mode').textContent =
+    settings.mode === 'read'
+      ? `Read${settings.view === 'raw' ? ' (Raw)' : ''}`
+      : `Write${settings.view === 'raw' ? ' (Raw)' : ''}`;
+  document.title = `${displayName()} · DraftPane`;
+}
+
+function displayName(): string {
+  return doc.kind === 'draft' ? store.active.name : doc.name;
+}
+
+function updateStats(): void {
+  const words = countWords(editor.text);
+  byId('stat-words').textContent = String(words);
+  byId('stat-time').textContent = String(readingMinutes(words));
+}
+
+function afterLoad(): void {
+  updateStats();
+  refreshPreview();
+  setSaveState(doc.kind === 'file' ? (fileDirty() ? 'dirty' : 'saved') : 'saved');
+  if (!popover.hidden) refreshPopover();
+}
+
+function fileDirty(): boolean {
+  return doc.kind === 'file' && editor.text !== doc.savedText;
+}
+
+// ── Saving ────────────────────────────────────────────────────────────────────
+
+function onDocChange(): void {
+  if (doc.kind === 'file') {
+    setSaveState(fileDirty() ? 'dirty' : 'saved');
+    if (fileDirty()) saveDiskSoon.schedule();
+  } else {
+    saveDraftSoon.schedule();
+  }
+  statsSoon.schedule();
+}
+
+function saveDraft(): void {
+  if (doc.kind !== 'draft') return;
+  try {
+    store.write(doc.id, editor.text);
+    setSaveState('saved');
+  } catch (error) {
+    setSaveState('error', describeError(error));
+  }
+}
+
+/** Saves a dirty draft immediately; returns false when the write failed. */
+function flushDraft(): boolean {
+  saveDraftSoon.cancel();
+  if (doc.kind !== 'draft' || !isDraftDirty()) return true;
+  saveDraft();
+  return saveState !== 'error';
+}
+
+function isDraftDirty(): boolean {
+  return doc.kind === 'draft' && editor.text !== store.read(doc.id);
+}
+
+async function saveDisk(): Promise<void> {
+  const target = doc;
+  if (target.kind !== 'file') return;
+  const text = editor.text;
+  if (text === target.savedText) return;
+  setSaveState('saving');
+  diskWritePending = true;
+  diskWrite = diskWrite.then(() => writeDisk(target, text)).finally(() => {
+    diskWritePending = false;
+  });
+  await diskWrite;
+}
+
+async function writeDisk(target: FileDoc, text: string): Promise<void> {
+  try {
+    const lastModified = await writeText(target.handle, text);
+    target.savedText = text;
+    target.lastModified = lastModified;
+    if (doc === target) setSaveState(fileDirty() ? 'dirty' : 'saved');
+  } catch (error) {
+    if (doc !== target) return;
+    setSaveState('error', describeError(error));
+    if (isPermissionError(error)) {
+      notify(`${MOD_KEY}+S needs permission to write to disk`, {
+        label: 'Allow writing',
+        run: () => grantAndSave(),
+      });
+    }
+  }
+}
+
+async function grantAndSave(): Promise<void> {
+  if (doc.kind !== 'file') return;
+  if (!(await ensureWritePermission(doc.handle))) {
+    notify('Write access was not granted');
+    return;
+  }
+  void saveDisk();
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError') return 'Permission to save was denied';
+    if (error.name === 'NotFoundError') return 'The file is no longer on disk';
+    if (error.name === 'QuotaExceededError') return 'Browser storage is full';
+  }
+  return error instanceof Error ? error.message : 'Something went wrong';
+}
+
+function isPermissionError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'NotAllowedError';
+}
+
+function saveNow(): void {
+  if (doc.kind === 'draft') {
+    flushDraft();
+  } else {
+    saveDiskSoon.cancel();
+    void saveDisk();
+  }
+}
+
+// ── Opening / switching documents ─────────────────────────────────────────────
+
+/**
+ * Flushes the current document and stops watching its file. Returns false when
+ * the user declined to discard unsaved work.
+ */
+async function leaveCurrent(): Promise<boolean> {
+  if (doc.kind === 'draft') {
+    if (!flushDraft()) {
+      return confirmDialog({
+        title: 'Discard unsaved changes?',
+        body: 'Browser storage is full, so your last edits could not be saved. Discard them and continue?',
+        confirmLabel: 'Discard changes',
+        danger: true,
+      });
+    }
+    return true;
+  }
+  saveDiskSoon.cancel();
+  if (fileDirty()) await saveDisk();
+  if (fileDirty()) {
+    const discard = await confirmDialog({
+      title: 'Discard unsaved changes?',
+      body: `“${doc.name}” has changes that could not be written to disk. Discard them and continue?`,
+      confirmLabel: 'Discard changes',
+      danger: true,
+    });
+    if (!discard) return false;
+  }
+  unwatch();
+  await forgetFile();
+  return true;
+}
+
+async function openHandle(handle: FileSystemFileHandle): Promise<void> {
+  let file: File;
+  try {
+    file = await handle.getFile();
+  } catch (error) {
+    notify(describeError(error));
+    return;
+  }
+  if (!(await leaveCurrent())) return;
+  const text = await file.text();
+  doc = { kind: 'file', handle, name: handle.name, lastModified: file.lastModified, savedText: text };
+  editor.load(text);
+  watch(handle);
+  await rememberFile({ handle, name: handle.name });
+  afterLoad();
+}
+
+function showDraft(id: string): void {
+  doc = { kind: 'draft', id };
+  store.activate(id);
+  editor.load(store.read(id));
+  afterLoad();
+}
+
+async function switchDraft(id: string): Promise<void> {
+  if (doc.kind === 'draft' && doc.id === id) return;
+  if (!(await leaveCurrent())) return;
+  showDraft(id);
+}
+
+async function newDraft(): Promise<void> {
+  if (!(await leaveCurrent())) return;
+  store.create();
+  showDraft(store.active.id);
+}
+
+async function importAsDraft(file: File): Promise<void> {
+  const text = await file.text();
+  if (!(await leaveCurrent())) return;
+  try {
+    store.create(file.name, text);
+    showDraft(store.active.id);
+  } catch (error) {
+    notify(describeError(error));
+  }
+}
+
+async function importFile(): Promise<void> {
+  if (supportsFileAccess) {
+    const handle = await pickFileToOpen();
+    if (handle) await openHandle(handle);
+    return;
+  }
+  const file = await chooseFileFallback();
+  if (file) await importAsDraft(file);
+}
+
+async function changeLocation(): Promise<void> {
+  if (!supportsFileAccess || doc.kind !== 'file' && !isDraftDirty() && editor.text === '') return;
+  const suggested = displayName();
+  const handle = await pickSaveTarget(suggested);
+  if (!handle) return;
+  const text = editor.text;
+  const previous = doc;
+  try {
+    const lastModified = await writeText(handle, text);
+    if (previous.kind === 'draft') store.remove(previous.id);
+    if (previous.kind === 'file') unwatch();
+    doc = { kind: 'file', handle, name: handle.name, lastModified, savedText: text };
+    watch(handle);
+    await rememberFile({ handle, name: handle.name });
+    setSaveState('saved');
+    notify('Saved to disk — the document is now synced with that file');
+  } catch (error) {
+    notify(`Could not save: ${describeError(error)}`);
+  }
+}
+
+async function exportFile(): Promise<void> {
+  const name = displayName();
+  const text = editor.text;
+  if (!supportsFileAccess) {
+    downloadText(name, text);
+    return;
+  }
+  try {
+    const handle = await pickSaveTarget(name);
+    if (!handle) return;
+    await writeText(handle, text);
+    notify('Exported');
+  } catch (error) {
+    notify(`Export failed: ${describeError(error)}`);
+  }
+}
+
+async function closeFile(): Promise<void> {
+  if (doc.kind !== 'file') return;
+  if (!(await leaveCurrent())) return;
+  showDraft(store.active.id);
+}
+
+// ── Renaming ──────────────────────────────────────────────────────────────────
+
+async function renameTo(rawName: string): Promise<void> {
+  const name = rawName.trim();
+  if (name === '' || /[\\/:*?"<>|]/.test(name)) {
+    showRenameHint('A filename can’t contain \\ / : * ? " < > |');
+    return;
+  }
+  if (doc.kind === 'draft') {
+    store.rename(doc.id, name);
+    setSaveState(saveState === 'error' ? 'error' : 'saved');
+    if (!popover.hidden) refreshPopover();
+    return;
+  }
+  if (!('move' in doc.handle)) {
+    doc.name = name;
+    await rememberFile({ handle: doc.handle, name });
+    showRenameHint(`Renamed in DraftPane only — on disk the file is still “${doc.handle.name}”`);
+    setSaveState(saveState);
+    return;
+  }
+  try {
+    if (!(await ensureWritePermission(doc.handle))) throw new DOMException('Permission denied', 'NotAllowedError');
+    await doc.handle.move!(name);
+    doc.name = name;
+    await rememberFile({ handle: doc.handle, name });
+    showRenameHint('');
+    setSaveState(saveState);
+  } catch {
+    showRenameHint('Renaming on disk failed — nothing was changed');
+  }
+}
+
+function showRenameHint(message: string): void {
+  const hint = byId('rename-hint');
+  hint.textContent = message;
+  hint.hidden = message === '';
+}
+
+// ── Deleting and clearing browser storage ────────────────────────────────────
+
+async function deleteDraft(): Promise<void> {
+  if (doc.kind !== 'draft') return;
+  const name = store.active.name;
+  const confirmed = await confirmDialog({
+    title: 'Delete this draft?',
+    body: `“${name}” will be permanently removed from browser storage. Files on disk are never touched.`,
+    confirmLabel: 'Delete Draft',
+    danger: true,
+  });
+  if (!confirmed) return;
+  saveDraftSoon.cancel();
+  store.remove(doc.id);
+  doc = { kind: 'draft', id: store.active.id };
+  editor.load(store.read(doc.id));
+  afterLoad();
+}
+
+async function clearBrowser(): Promise<void> {
+  const drafts = store.list().length;
+  const confirmed = await confirmDialog({
+    title: 'Clear DraftPane from this browser?',
+    body: `All ${drafts} browser draft${drafts === 1 ? '' : 's'}, the theme and view settings, and the remembered file link will be removed. Files on disk are never touched.`,
+    confirmLabel: 'Clear from Browser',
+    danger: true,
+  });
+  if (!confirmed) return;
+  saveDraftSoon.cancel();
+  saveDiskSoon.cancel();
+  diskWrite = Promise.resolve();
+  clearingBrowser = true;
+  clearBrowserData(localStorage);
+  await forgetFile();
+  location.reload();
+}
+
+// ── External file changes ─────────────────────────────────────────────────────
+
+/** Watches for edits made outside DraftPane (e.g. in VS Code). */
+function watch(handle: FileSystemFileHandle): void {
+  unwatch();
+  if (window.FileSystemObserver) {
+    try {
+      watcher = new window.FileSystemObserver(() => {
+        void checkExternal();
+      });
+      watcher.observe(handle).catch(() => undefined);
+      watcherActive = true;
+    } catch {
+      watcher = null;
+    }
+  }
+}
+
+function unwatch(): void {
+  watcher?.disconnect();
+  watcher = null;
+  watcherActive = false;
+}
+
+/** Serves both the observer and the focus/visibility fallback. */
+async function checkExternal(): Promise<void> {
+  const target = doc;
+  if (target.kind !== 'file' || resolvingExternal || diskWritePending) return;
+  let file: File;
+  try {
+    file = await target.handle.getFile();
+  } catch {
+    return;
+  }
+  if (doc !== target) return;
+  if (file.lastModified === target.lastModified) return;
+  const text = await file.text();
+  if (doc !== target) return;
+  target.lastModified = file.lastModified;
+  if (text === target.savedText) return;
+  resolvingExternal = true;
+  try {
+    if (editor.text === target.savedText) {
+      // Clean editor: adopt the disk version without interrupting the user.
+      target.savedText = text;
+      editor.load(text, true);
+      setSaveState('saved');
+    } else {
+      await resolveExternal(target, text);
+    }
+  } finally {
+    resolvingExternal = false;
+  }
+}
+
+async function resolveExternal(target: FileDoc, diskText: string): Promise<void> {
+  const reload = await confirmDialog({
+    title: 'File changed on disk',
+    body: `“${target.handle.name}” was modified outside DraftPane. Reload from disk, or keep your current draft (saving again will overwrite the file)?`,
+    confirmLabel: 'Reload from Disk',
+    cancelLabel: 'Keep My Draft',
+  });
+  if (reload) {
+    target.savedText = diskText;
+    editor.load(diskText, true);
+    setSaveState('saved');
+  } else {
+    // Keep the draft: adopt the disk state and let the next save overwrite it.
+    target.savedText = diskText;
+    setSaveState('dirty');
+    saveDiskSoon.schedule();
+  }
+}
+
+
+
+// ── Modes, view and theme ─────────────────────────────────────────────────────
+
+function applyMode(): void {
+  const root = document.documentElement;
+  root.dataset.mode = settings.mode;
+  root.dataset.view = settings.view;
+  const formattedVisible = settings.mode === 'read' && settings.view === 'formatted';
+  preview.hidden = !formattedVisible;
+  byId('editor').hidden = formattedVisible;
+  editor.present({ raw: settings.view === 'raw', readOnly: settings.mode === 'read' });
+  if (formattedVisible) refreshPreview();
+  if (settings.mode === 'write') editor.focus();
+  for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
+    option.setAttribute('aria-checked', option.dataset.mode === settings.mode ? 'true' : 'false');
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('.view-option')) {
+    option.setAttribute('aria-checked', option.dataset.view === settings.view ? 'true' : 'false');
+  }
+  setSaveState(saveState);
+  saveSettings(localStorage, settings);
+}
+
+function setMode(mode: Mode): void {
+  if (mode === settings.mode) return;
+  settings.mode = mode;
+  applyMode();
+}
+
+function setView(view: View): void {
+  if (view === settings.view) return;
+  settings.view = view;
+  applyMode();
+}
+
+function toggleMode(): void {
+  setMode(settings.mode === 'read' ? 'write' : 'read');
+}
+
+function refreshPreview(): void {
+  if (preview.hidden) return;
+  const source = editor.text;
+  preview.innerHTML = source === '' ? '<p class="preview-empty">Nothing to read yet.</p>' : renderMarkdown(source);
+}
+
+function applyTheme(): void {
+  const root = document.documentElement;
+  if (settings.theme === 'system') delete root.dataset.theme;
+  else root.dataset.theme = settings.theme;
+  const button = byId<HTMLButtonElement>('theme-button');
+  button.setAttribute('aria-label', `Theme: ${settings.theme[0]!.toUpperCase()}${settings.theme.slice(1)}`);
+  saveSettings(localStorage, settings);
+}
+
+function cycleTheme(): void {
+  const order: ThemePreference[] = ['system', 'light', 'dark'];
+  settings.theme = order[(order.indexOf(settings.theme) + 1) % order.length]!;
+  applyTheme();
+}
+
+// ── File details popover ──────────────────────────────────────────────────────
+
+function refreshPopover(): void {
+  const name = displayName();
+  byId<HTMLInputElement>('rename-input').value = name;
+  byId('location-text').textContent = doc.kind === 'file' ? 'On Disk' : 'Browser Storage';
+  const linkRow = byId('link-row');
+  if (doc.kind === 'file') {
+    const synced = !fileDirty() && saveState !== 'dirty';
+    byId('link-badge').textContent = `${synced ? 'Synced' : 'Linked'} with “${doc.handle.name}”${synced ? ' ✓' : ''}`;
+    linkRow.hidden = false;
+  } else {
+    linkRow.hidden = true;
+  }
+  byId('change-location').hidden = !supportsFileAccess;
+  byId('draft-list').replaceChildren(
+    ...store.list().map((draft) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'draft-item';
+      if (doc.kind === 'draft' && doc.id === draft.id) button.ariaCurrent = 'true';
+      const label = document.createElement('span');
+      label.className = 'draft-item-name';
+      label.textContent = draft.name;
+      const time = document.createElement('span');
+      time.className = 'muted';
+      time.textContent = timeAgo(draft.updatedAt);
+      button.append(label, time);
+      button.addEventListener('click', () => {
+        popover.hidePopover();
+        void switchDraft(draft.id);
+      });
+      item.append(button);
+      return item;
+    }),
+  );
+  const drafts = store.list();
+  byId('storage-usage').textContent = `· ${drafts.length} draft${drafts.length === 1 ? '' : 's'}, ${formatBytes(
+    storageBytes(localStorage),
+  )}`;
+  byId('danger-zone').hidden = doc.kind !== 'draft';
+  showRenameHint(popoverRenameHint());
+}
+
+function popoverRenameHint(): string {
+  if (doc.kind !== 'file') return '';
+  if (!('move' in doc.handle)) {
+    return `This browser can’t rename files on disk — renaming only affects the name shown in DraftPane (on disk: “${doc.handle.name}”)`;
+  }
+  return doc.name === doc.handle.name ? '' : `On disk this file is still named “${doc.handle.name}”`;
+}
+
+
+
+function positionPopover(): void {
+  const anchor = fileButton.getBoundingClientRect();
+  const width = popover.offsetWidth || 320;
+  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8));
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(anchor.bottom + 10)}px`;
+}
+
+// ── Drag & drop ───────────────────────────────────────────────────────────────
+
+let dragDepth = 0;
+
+function isFileDrag(event: DragEvent): boolean {
+  return event.dataTransfer?.types.includes('Files') === true;
+}
+
+function setupDragAndDrop(): void {
+  window.addEventListener(
+    'dragenter',
+    (event) => {
+      if (!isFileDrag(event)) return;
+      dragDepth++;
+      byId('drop-overlay').hidden = false;
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    'dragover',
+    (event) => {
+      if (isFileDrag(event)) event.preventDefault();
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    'dragleave',
+    () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) byId('drop-overlay').hidden = true;
+    },
+    { capture: true },
+  );
+  // Capture-phase drop: CodeMirror's own drop handling must not insert the file as text.
+  window.addEventListener(
+    'drop',
+    (event) => {
+      if (!isFileDrag(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepth = 0;
+      byId('drop-overlay').hidden = true;
+      const item = event.dataTransfer?.items[0];
+      if (!item) return;
+      const file = item.getAsFile();
+      const handlePromise = supportsFileAccess ? (item.getAsFileSystemHandle?.() ?? Promise.resolve(null)) : Promise.resolve(null);
+      void openDropped(file, handlePromise);
+    },
+    { capture: true },
+  );
+}
+
+async function openDropped(file: File | null, handlePromise: Promise<FileSystemHandle | null>): Promise<void> {
+  if (!file) return;
+  if (!/\.(md|markdown|txt)$/i.test(file.name)) {
+    notify(`“${file.name}” isn’t a Markdown or text file`);
+    return;
+  }
+  const handle = await handlePromise.catch(() => null);
+  if (isFileHandle(handle)) await openHandle(handle);
+  else await importAsDraft(file);
+}
+
+// ── Wiring ────────────────────────────────────────────────────────────────────
+
+function setupChrome(): void {
+  for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
+    option.addEventListener('click', () => setMode(option.dataset.mode as Mode));
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('.view-option')) {
+    option.addEventListener('click', () => setView(option.dataset.view as View));
+  }
+  byId('theme-button').addEventListener('click', cycleTheme);
+
+  popover.addEventListener('toggle', (event: ToggleEvent) => {
+    if (event.newState !== 'open') return;
+    showRenameHint('');
+    refreshPopover();
+    positionPopover();
+  });
+
+  byId('rename-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void renameTo(byId<HTMLInputElement>('rename-input').value);
+  });
+  byId('change-location').addEventListener('click', () => {
+    popover.hidePopover();
+    void changeLocation();
+  });
+  byId('close-file').addEventListener('click', () => {
+    popover.hidePopover();
+    void closeFile();
+  });
+  byId('new-draft').addEventListener('click', () => {
+    popover.hidePopover();
+    void newDraft();
+  });
+  byId('export-file').addEventListener('click', () => {
+    popover.hidePopover();
+    void exportFile();
+  });
+  byId('import-file').addEventListener('click', () => {
+    popover.hidePopover();
+    void importFile();
+  });
+  byId('clear-browser').addEventListener('click', () => {
+    popover.hidePopover();
+    void clearBrowser();
+  });
+  byId('delete-draft').addEventListener('click', () => {
+    popover.hidePopover();
+    void deleteDraft();
+  });
+
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 's') {
+        event.preventDefault();
+        saveNow();
+      } else if (key === 'e') {
+        event.preventDefault();
+        toggleMode();
+      }
+    },
+    { capture: true },
+  );
+
+  window.addEventListener('beforeunload', (event) => {
+    if (clearingBrowser) return;
+    if (doc.kind === 'draft') {
+      flushDraft();
+      return;
+    }
+    saveDiskSoon.cancel();
+    if (fileDirty()) {
+      event.preventDefault();
+      void saveDisk();
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (clearingBrowser) return;
+    if (doc.kind === 'draft') flushDraft();
+  });
+
+  // Fallback external-change check when FileSystemObserver is unavailable (or failed to start).
+  window.addEventListener('focus', () => {
+    if (!watcherActive) void checkExternal();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!watcherActive && document.visibilityState === 'visible') void checkExternal();
+  });
+
+  setupDragAndDrop();
+}
+
+async function restoreFileFromLastSession(): Promise<void> {
+  if (!supportsFileAccess) return;
+  const remembered = await recallFile();
+  if (!remembered) return;
+  const { handle, name } = remembered;
+  if (await ensureWritePermission(handle, false)) {
+    doc = { kind: 'file', handle, name, lastModified: 0, savedText: '' };
+    await openHandle(handle);
+    return;
+  }
+  notify(`“${name}” was open — the browser needs permission to reopen it`, {
+    label: 'Reopen',
+    run: async () => {
+      if (await ensureWritePermission(handle, true)) await openHandle(handle);
+    },
+  });
+}
+
+applyTheme();
+applyMode();
+setupChrome();
+editor.load(store.read(doc.id));
+afterLoad();
+if (settings.mode === 'write') editor.focus();
+void restoreFileFromLastSession();

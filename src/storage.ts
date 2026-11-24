@@ -1,0 +1,190 @@
+export interface DraftMeta {
+  readonly id: string;
+  name: string;
+  updatedAt: number;
+}
+
+interface DraftIndex {
+  activeId: string;
+  drafts: DraftMeta[];
+}
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+export type Mode = 'read' | 'write';
+export type View = 'formatted' | 'raw';
+
+export interface Settings {
+  theme: ThemePreference;
+  mode: Mode;
+  view: View;
+}
+
+/** Every DraftPane key starts with this; `index.html` reads the settings key before first paint. */
+export const STORAGE_PREFIX = 'draftpane:';
+const INDEX_KEY = `${STORAGE_PREFIX}drafts`;
+const SETTINGS_KEY = `${STORAGE_PREFIX}settings`;
+const contentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
+
+export const DEFAULT_DRAFT_NAME = 'untitled.md';
+
+export function nextUntitledName(taken: Iterable<string>): string {
+  const names = new Set(taken);
+  if (!names.has(DEFAULT_DRAFT_NAME)) return DEFAULT_DRAFT_NAME;
+  for (let n = 2; ; n++) {
+    const candidate = `untitled-${n}.md`;
+    if (!names.has(candidate)) return candidate;
+  }
+}
+
+/**
+ * Browser drafts in localStorage: one small index plus one key per draft body, so
+ * autosave rewrites only the draft being edited. Invariant: at least one draft exists
+ * and `activeId` points at one of them.
+ */
+export class DraftStore {
+  private index: DraftIndex;
+
+  constructor(private readonly storage: Storage) {
+    this.index = this.readIndex() ?? { activeId: '', drafts: [] };
+    if (!this.find(this.index.activeId)) {
+      const latest = this.list()[0];
+      if (latest) {
+        this.index.activeId = latest.id;
+        this.persist();
+      } else {
+        this.create();
+      }
+    }
+  }
+
+  /** Most recently edited first. */
+  list(): DraftMeta[] {
+    return [...this.index.drafts].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  get active(): DraftMeta {
+    return this.require(this.index.activeId);
+  }
+
+  read(id: string): string {
+    return this.storage.getItem(contentKey(id)) ?? '';
+  }
+
+  /** Throws if the browser quota is exceeded. */
+  write(id: string, text: string): void {
+    const draft = this.require(id);
+    this.storage.setItem(contentKey(id), text);
+    draft.updatedAt = Date.now();
+    this.persist();
+  }
+
+  /** Creates a draft and makes it active. Throws if the browser quota is exceeded. */
+  create(name = nextUntitledName(this.index.drafts.map((d) => d.name)), text = ''): DraftMeta {
+    const draft: DraftMeta = { id: crypto.randomUUID(), name, updatedAt: Date.now() };
+    this.storage.setItem(contentKey(draft.id), text);
+    this.index.drafts.push(draft);
+    this.index.activeId = draft.id;
+    this.persist();
+    return draft;
+  }
+
+  activate(id: string): void {
+    this.require(id);
+    this.index.activeId = id;
+    this.persist();
+  }
+
+  rename(id: string, name: string): void {
+    this.require(id).name = name;
+    this.persist();
+  }
+
+  /** Removes a draft; if it was active, the most recent remaining (or a fresh) draft becomes active. */
+  remove(id: string): DraftMeta {
+    this.storage.removeItem(contentKey(id));
+    this.index.drafts = this.index.drafts.filter((d) => d.id !== id);
+    if (this.index.activeId === id) {
+      const next = this.list()[0];
+      if (!next) return this.create();
+      this.index.activeId = next.id;
+    }
+    this.persist();
+    return this.active;
+  }
+
+  private find(id: string): DraftMeta | undefined {
+    return this.index.drafts.find((d) => d.id === id);
+  }
+
+  private require(id: string): DraftMeta {
+    const draft = this.find(id);
+    if (!draft) throw new Error(`Unknown draft ${id}`);
+    return draft;
+  }
+
+  private persist(): void {
+    this.storage.setItem(INDEX_KEY, JSON.stringify(this.index));
+  }
+
+  private readIndex(): DraftIndex | null {
+    const raw = this.storage.getItem(INDEX_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<DraftIndex>;
+      if (!Array.isArray(parsed.drafts)) return null;
+      const drafts = parsed.drafts
+        .filter((d): d is DraftMeta => typeof d?.id === 'string' && typeof d.name === 'string')
+        .map((d) => ({ id: d.id, name: d.name, updatedAt: Number(d.updatedAt) || 0 }));
+      return { activeId: typeof parsed.activeId === 'string' ? parsed.activeId : '', drafts };
+    } catch {
+      return null;
+    }
+  }
+}
+
+const DEFAULT_SETTINGS: Settings = { theme: 'system', mode: 'write', view: 'formatted' };
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback;
+}
+
+export function loadSettings(storage: Storage): Settings {
+  let stored: Partial<Settings> = {};
+  try {
+    stored = JSON.parse(storage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>;
+  } catch {
+    // Corrupt settings fall back to defaults.
+  }
+  return {
+    theme: oneOf(stored.theme, ['system', 'light', 'dark'], DEFAULT_SETTINGS.theme),
+    mode: oneOf(stored.mode, ['read', 'write'], DEFAULT_SETTINGS.mode),
+    view: oneOf(stored.view, ['formatted', 'raw'], DEFAULT_SETTINGS.view),
+  };
+}
+
+export function saveSettings(storage: Storage, settings: Settings): void {
+  try {
+    storage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Settings are a convenience; a full quota must not break the editor.
+  }
+}
+
+function ownKeys(storage: Storage): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (key?.startsWith(STORAGE_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+/** Removes every DraftPane key; other keys on the origin are left alone. */
+export function clearBrowserData(storage: Storage): void {
+  for (const key of ownKeys(storage)) storage.removeItem(key);
+}
+
+/** Approximate bytes used by DraftPane (localStorage stores UTF-16). */
+export function storageBytes(storage: Storage): number {
+  return ownKeys(storage).reduce((total, key) => total + (key.length + (storage.getItem(key)?.length ?? 0)) * 2, 0);
+}

@@ -1,0 +1,137 @@
+# Repository Guidelines
+
+## Project Overview
+Minimalist, zero-backend, client-side Markdown viewer and editor (`draftpane`). Designed for distraction-free writing, speed, and privacy. Runs entirely in the browser with no telemetry, accounts, or remote storage. Supports local browser scratchpad drafts (persisted in `localStorage`) and direct disk file editing via the Chromium File System Access API (persisting file handles across reloads via IndexedDB).
+
+## Architecture & Data Flow
+Zero-framework vanilla TypeScript application built around CodeMirror 6 and `markdown-it`. Orchestrated by `src/main.ts`.
+
+- **Document Model**: Modeled as a tagged union `type Doc = DraftDoc | FileDoc` (`src/main.ts`):
+  - `DraftDoc` (`kind: 'draft'`): Multi-draft scratchpad stored in `localStorage` by ID (`draftpane:draft:<id>`) and indexed by `draftpane:drafts`.
+  - `FileDoc` (`kind: 'file'`): Direct disk file bound to a `FileSystemFileHandle`. Tracks `savedText` and `lastModified` for dirty checking. Content never touches `localStorage`.
+- **Editing & Autosave Pipeline**:
+  - User typing triggers CodeMirror `EditorView.updateListener`, firing `onDocChange()` (`src/main.ts`).
+  - **Browser Drafts**: Debounced autosave (400 ms, `DRAFT_AUTOSAVE_MS`) persists text via `DraftStore.write()` (`src/storage.ts`).
+  - **Disk Files**: Dirty check evaluates `editor.text !== doc.savedText`. Debounced autosave (1000 ms, `DISK_AUTOSAVE_MS`) queues a write to `writeText(target.handle, text)` (`src/files.ts`). Writes are serialized via a promise mutex chain (`diskWrite = diskWrite.then(...)`).
+  - `diskWritePending` flag prevents DraftPane's own disk writes from triggering external modification detectors.
+  - **Stats**: Debounced metrics update (150 ms, `STATS_DEBOUNCE_MS`) recalculates word count and reading time (`src/stats.ts`).
+- **View & Mode Pipeline**:
+  - Two modes: **Write** (default) and **Read** (`src/main.ts`).
+  - Two views: **Formatted** (hybrid live-preview or rendered HTML) and **Raw** (monospaced plain Markdown).
+  - **Write Mode**: CodeMirror manages editing with hybrid inline styling via `@lezer/highlight` tags (`src/editor.ts`). In Raw view, hybrid styling is swapped via a CodeMirror `Compartment`.
+  - **Read Mode**: CodeMirror host (`#editor`) is hidden; `#preview` is displayed. `renderMarkdown()` (`src/render.ts`) parses with `markdown-it`, converts GFM task lists to disabled checkboxes, sanitizes via `DOMPurify`, and adds `rel="noopener noreferrer"` to external links.
+- **External File Synchronization**:
+  - Observes external edits on disk files via `FileSystemObserver` (with fallback to `file.lastModified` on `window` `focus` and `visibilitychange`).
+  - If external modifications occur and editor is clean: reloads silently without losing cursor position.
+  - If editor is dirty: prompts via `confirmDialog` ("Reload from disk or keep current draft?").
+
+## Key Directories
+- `src/`: Core application source files, styles, and typings.
+  - `src/main.ts`: Application orchestrator, document lifecycle, state machine, and UI event binding.
+  - `src/editor.ts`: CodeMirror 6 setup, keymaps (`addKeymap: false` on markdown to prevent auto-continuing lists), and compartment reconfiguration.
+  - `src/render.ts`: Markdown parsing (`markdown-it`), task list transform, and `DOMPurify` HTML sanitization.
+  - `src/storage.ts`: `DraftStore` (localStorage CRUD, index corruption recovery, quota tracking), settings serializer.
+  - `src/files.ts`: File System Access API wrappers, permission handling, fallback file picker/downloader, and IndexedDB session handle persistence.
+  - `src/ui.ts`: DOM query helper (`byId`), `<dialog>` modal wrapper (`confirmDialog`), toasts (`notify`), time/byte formatters.
+  - `src/stats.ts`: Text metrics (`countWords`, `readingMinutes`).
+  - `src/debounce.ts`: Debounce scheduler interface (`schedule`, `flush`, `cancel`).
+  - `src/fs-access.d.ts`: Ambient typings for File System Access API and `FileSystemObserver`.
+  - `src/styles.css`: CSS styling, theme definitions (`light` / `dark`), CSS variables, CodeMirror overrides.
+- `tests/`: Automated unit test suites run with Vitest.
+  - `tests/render.test.ts`: Markdown parsing, task lists, and HTML/XSS sanitization rules (runs in `jsdom`).
+  - `tests/storage.test.ts`: `DraftStore` operations, recovery from corrupt JSON, untitled naming, settings validation.
+  - `tests/stats.test.ts`: Word counting edge cases (links, HTML tags, hyphens) and reading time heuristics.
+- `public/`: Static web assets (favicons, SVG icon, apple-touch-icon).
+
+## Development Commands
+- `npm run dev`: Starts Vite local development server with HMR.
+- `npm run build`: Runs TypeScript compiler check (`tsc --noEmit`) and compiles static assets to `dist/` with Vite.
+- `npm run preview`: Serves `dist/` bundle locally to inspect production output.
+- `npm test`: Runs Vitest test suite once (`vitest run`).
+- `npm run typecheck`: Runs strict TypeScript checking without emitting code (`tsc --noEmit`).
+- `npm run deploy`: Builds and deploys static assets to Cloudflare Pages via Wrangler (`npm run build && wrangler deploy`).
+- `npx vitest`: Runs Vitest in interactive watch mode during development.
+- `npx vitest run tests/storage.test.ts`: Executes a single test suite.
+
+## Code Conventions & Common Patterns
+- **Module System**: Pure ES modules (`"type": "module"` in `package.json`). Strictly use **named exports**; avoid default exports.
+- **TypeScript Guidelines**:
+  - Enforces TypeScript 7 with `strict: true`, `noUncheckedIndexedAccess: true`, `noUnusedLocals: true`, and `noUnusedParameters: true`.
+  - Enforces `verbatimModuleSyntax: true`: use explicit type imports:
+    ```ts
+    import type { Doc, SaveState } from './types';
+    import { type Extension } from '@codemirror/state';
+    ```
+- **Naming Conventions**:
+  - Files: lowercase kebab-case (`render.ts`, `storage.test.ts`).
+  - Types / Interfaces / Classes: PascalCase (`DraftStore`, `MarkdownEditor`, `Doc`, `Settings`, `SaveState`).
+  - Functions & Variables: camelCase (`onDocChange`, `saveDisk`, `nextUntitledName`, `supportsFileAccess`).
+  - Constants: UPPER_SNAKE_CASE (`DRAFT_AUTOSAVE_MS`, `DISK_AUTOSAVE_MS`, `STORAGE_PREFIX`, `MOD_KEY`).
+  - CSS Custom Properties: `--` prefixed kebab-case (`--font-sans`, `--surface-raised`, `--text-primary`).
+- **State Management**:
+  - In-memory document state stored in `doc: Doc` (`DraftDoc` | `FileDoc`).
+  - Autosave state tracked by `saveState: SaveState` (`'saved' | 'dirty' | 'saving' | 'error'`) and reflected on DOM (`#status-pill[data-state]`).
+  - `localStorage` key schema:
+    - `draftpane:settings`: JSON UI settings (`theme`, `mode`, `view`).
+    - `draftpane:drafts`: JSON index (`{ activeId: string, drafts: DraftMeta[] }`).
+    - `draftpane:draft:<id>`: Raw text string of individual drafts.
+  - IndexedDB schema: `draftpane` database, `handles` object store, key `active-file` holding `{ handle, name }`.
+- **Dependency Injection**:
+  - `DraftStore` accepts a `Storage` interface in its constructor (`new DraftStore(storage)`). Production passes `localStorage`; tests inject an in-memory `Map`-backed `Storage` stub (`freshStorage()`), allowing fast, isolated testing without mocking globals.
+- **Async & Concurrency Patterns**:
+  - Sequential disk writes: disk operations are serialized onto a single promise mutex (`diskWrite = diskWrite.then(...)`) to prevent race conditions.
+  - Native `Promise.withResolvers<T>()` used to bridge callback APIs (e.g., IndexedDB transaction in `withStore()`).
+  - Cancellation handling: `isAbort(err)` checks `DOMException.name === 'AbortError'` to cleanly handle user-cancelled file pickers without throwing.
+- **Error Handling**:
+  - `describeError(error)` maps `DOMException` error names (`NotAllowedError`, `NotFoundError`, `QuotaExceededError`) to user-facing messages.
+  - Permission requests: Chromium requires user gestures for write access. If a background autosave fails with `NotAllowedError`, an interactive toast notification prompts the user to grant permission.
+- **DOM & UI Patterns**:
+  - Strict element lookup using `byId<T extends HTMLElement>(id: string): T` in `src/ui.ts` (throws immediately if the element is not found).
+  - Modal confirmations use the native HTML5 `<dialog>` API via `confirmDialog()` returning `Promise<boolean>`.
+  - Popovers use the native HTML Popover API (`popover="auto"` on `#file-popover`).
+  - All rendered Markdown HTML is passed through `DOMPurify.sanitize()` before being assigned to `innerHTML`.
+  - Initial theme flash prevented by a synchronous inline `<script>` in `<head>` of `index.html`.
+
+## Important Files
+- `src/main.ts`: Central application orchestrator, state machine, event listeners, and popover handlers.
+- `src/editor.ts`: CodeMirror 6 setup, Markdown highlighting, keybindings, and dynamic compartments.
+- `src/render.ts`: Markdown parsing pipeline (`markdown-it` + task list extension + `DOMPurify` hook).
+- `src/storage.ts`: `DraftStore` persistence layer, draft index management, and fallback recovery.
+- `src/files.ts`: File System Access API integration, permission checking, fallback file I/O, and IndexedDB persistence.
+- `src/ui.ts`: UI helper utilities (DOM lookup, native dialog modal, toasts, formatters).
+- `package.json`: Project metadata, scripts, engine restrictions (`node >=22.12`), and dependencies.
+- `vite.config.ts`: Vite bundler configuration (`build.target: 'es2022'`) and Vitest configuration (`test.environment: 'happy-dom'`).
+- `tsconfig.json`: Strict TypeScript compiler configuration.
+- `wrangler.jsonc`: Cloudflare Pages / Workers static assets deployment configuration.
+- `index.html`: Main HTML entry point, containing semantic DOM structure, popover, dialog, and pre-paint theme script.
+
+## Runtime/Tooling Preferences
+- **Runtime**: Node.js `22.x` or newer (enforced by `.node-version: 22` and `package.json` `"node": ">=22.12"`).
+- **Package Manager**: **npm** (tracked with `package-lock.json`, lockfile v3). Do not use Yarn, pnpm, or Bun.
+- **Bundler**: **Vite 8** targeting `es2022`.
+- **Tooling Constraints**:
+  - No ESLint, Prettier, or Biome configurations are present.
+  - Code validity and quality are enforced strictly through the TypeScript compiler (`tsc --noEmit` runs as a pre-build check) and Vitest.
+  - Maintain strict typing: satisfy all `noUncheckedIndexedAccess` and `verbatimModuleSyntax` rules without using `any` or `@ts-ignore`.
+
+## Testing & QA
+- **Test Framework**: **Vitest** (`^5.1.1`).
+- **Environment**:
+  - Default environment: `happy-dom` (defined in `vite.config.ts`).
+  - DOMPurify test environment: `tests/render.test.ts` overrides environment to `jsdom` via `// @vitest-environment jsdom`.
+- **Scope & Coverage**:
+  - **Covered by Tests**: Pure logic, persistence, parsing, and security:
+    - Markdown rendering, GFM task lists, link formatting, and XSS sanitization (`tests/render.test.ts`).
+    - Storage CRUD, corruption recovery, recency ordering, untitled draft collision, settings validation (`tests/storage.test.ts`).
+    - Word count calculations and reading time estimates (`tests/stats.test.ts`).
+  - **Not Covered by Automated Tests (Manual / Browser QA)**:
+    - CodeMirror UI editor interactions, keybindings, and DOM layout.
+    - Chromium File System Access API picker prompts and disk operations.
+    - Drag-and-drop file import and native `<dialog>` transitions.
+- **Running Tests**:
+  ```bash
+  npm test                         # Run all unit tests once
+  npx vitest                       # Run tests in watch mode
+  npx vitest run tests/render.test.ts  # Run a single test file
+  npm run typecheck                # Run static type checking across src/ and vite.config.ts
+  ```

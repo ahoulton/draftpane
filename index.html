@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DraftPane</title>
+    <meta name="description" content="A frictionless, minimalist Markdown editor that keeps your writing in your browser or on your disk." />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#FAF9F6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#18181B" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      // Apply the saved theme before first paint to avoid a light/dark flash.
+      try {
+        const theme = JSON.parse(localStorage.getItem('draftpane:settings') || '{}').theme;
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="file-area">
+          <button type="button" id="file-button" class="file-button" popovertarget="file-popover" aria-haspopup="dialog">
+            <span id="file-name" class="file-name">untitled.md</span>
+            <span class="file-status">
+              <span id="status-dot" class="status-dot" data-state="saved" aria-hidden="true"></span>
+              <span id="status-text">Saved to Browser</span>
+            </span>
+          </button>
+        </div>
+        <div class="controls">
+          <div class="controls-row">
+            <div class="pill" role="radiogroup" aria-label="Mode">
+              <button type="button" role="radio" class="pill-option" data-mode="read" aria-checked="false">Read</button>
+              <button type="button" role="radio" class="pill-option" data-mode="write" aria-checked="true">Write</button>
+            </div>
+            <button type="button" id="theme-button" class="icon-button" aria-label="Theme: System">
+              <svg viewBox="0 0 24 24" aria-hidden="true" class="theme-icon theme-icon-system">
+                <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" />
+              </svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true" class="theme-icon theme-icon-light">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+              </svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true" class="theme-icon theme-icon-dark">
+                <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />
+              </svg>
+            </button>
+          </div>
+          <div class="view-switch" role="radiogroup" aria-label="View">
+            <button type="button" role="radio" class="view-option" data-view="raw" aria-checked="false">Raw File</button>
+            <button type="button" role="radio" class="view-option" data-view="formatted" aria-checked="true">Formatted</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="canvas">
+        <div id="editor" class="editor-host"></div>
+        <article id="preview" class="preview" hidden></article>
+      </main>
+
+      <footer class="statusbar" aria-live="polite">
+        <span>Words: <span id="stat-words">0</span></span>
+        <span class="divider" aria-hidden="true"></span>
+        <span>Time: <span id="stat-time">0</span> min read</span>
+        <span class="divider" aria-hidden="true"></span>
+        <span>Mode: <span id="stat-mode">Write</span></span>
+      </footer>
+    </div>
+
+    <div id="file-popover" class="popover" popover role="dialog" aria-label="File details">
+      <form id="rename-form" class="section">
+        <label class="section-label" for="rename-input">Rename File</label>
+        <div class="row">
+          <input id="rename-input" class="input" type="text" autocomplete="off" spellcheck="false" required />
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+        <p id="rename-hint" class="hint" hidden></p>
+      </form>
+
+      <section class="section">
+        <h2 class="section-label">File Location</h2>
+        <div class="row row-between">
+          <span id="location-text" class="value">Browser Storage</span>
+          <button type="button" id="change-location" class="btn">Change Location…</button>
+        </div>
+        <div id="link-row" class="row row-between" hidden>
+          <span id="link-badge" class="badge"></span>
+          <button type="button" id="close-file" class="btn">Close File</button>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="row row-between">
+          <h2 class="section-label">Browser Drafts</h2>
+          <button type="button" id="new-draft" class="btn btn-quiet">+ New Draft</button>
+        </div>
+        <ul id="draft-list" class="draft-list"></ul>
+      </section>
+
+      <section class="section">
+        <h2 class="section-label">Import / Export</h2>
+        <div class="row">
+          <button type="button" id="export-file" class="btn">Export to Local File…</button>
+          <button type="button" id="import-file" class="btn">Import New File…</button>
+        </div>
+        <p class="hint">You can also drop a <code>.md</code> file anywhere on the window.</p>
+      </section>
+
+      <section class="section">
+        <h2 class="section-label">Storage Management</h2>
+        <div class="row row-between">
+          <span class="value">LocalStorage <span id="storage-usage" class="muted"></span></span>
+          <button type="button" id="clear-browser" class="btn">Clear from Browser</button>
+        </div>
+      </section>
+
+      <section id="danger-zone" class="section danger-zone">
+        <button type="button" id="delete-draft" class="btn btn-danger btn-block">Delete Draft Permanently</button>
+      </section>
+    </div>
+
+    <dialog id="confirm-dialog" class="dialog">
+      <form method="dialog">
+        <h2 id="confirm-title" class="dialog-title"></h2>
+        <p id="confirm-body" class="dialog-body"></p>
+        <div class="row row-end">
+          <button type="submit" id="confirm-cancel" class="btn" value="cancel">Cancel</button>
+          <button type="submit" id="confirm-ok" class="btn btn-primary" value="ok">OK</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="drop-overlay" class="drop-overlay" hidden><span>Drop to open</span></div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </body>
+</html>
