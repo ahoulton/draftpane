@@ -118,4 +118,21 @@ describe('createInstallController', () => {
     window.dispatchEvent(new Event('appinstalled'));
     expect(onInstalled).toHaveBeenCalledTimes(1);
   });
+
+  it('does not treat stale persisted installed state as installed in a non-standalone tab', () => {
+    const storage = freshStorage();
+    saveAppInstallState(storage, 'installed');
+    const controller = createInstallController({
+      storage,
+      onAvailabilityChange: vi.fn(),
+      onPromptOnLoad: vi.fn(),
+      onInstalled: vi.fn(),
+    });
+    controller.register();
+
+    expect(controller.isInstalled).toBe(false);
+
+    window.dispatchEvent(makeBeforeInstallPromptEvent('accepted'));
+    expect(controller.canPrompt).toBe(true);
+  });
 });

@@ -72,11 +72,7 @@ export function createInstallController(options: InstallControllerOptions): Inst
     },
 
     get isInstalled(): boolean {
-      return (
-        installed ||
-        isStandaloneMode() ||
-        (deferredPrompt === null && loadAppInstallState(options.storage) === 'installed')
-      );
+      return installed || isStandaloneMode();
     },
 
     register(): void {

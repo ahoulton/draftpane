@@ -1,7 +1,42 @@
 const CACHE_NAME = 'draftpane-v0.2.0';
+const SHELL_URLS = [
+  '/',
+  '/manifest.webmanifest',
+  '/favicon.svg',
+  '/favicon-32.png',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
+];
+
+async function precacheShell() {
+  const cache = await caches.open(CACHE_NAME);
+  const assetUrls = new Set(SHELL_URLS);
+  try {
+    const indexResponse = await fetch('/', { cache: 'reload' });
+    if (indexResponse.ok) {
+      await cache.put('/', indexResponse.clone());
+      const html = await indexResponse.text();
+      for (const match of html.matchAll(/["'](\/assets\/[^"']+)["']/g)) {
+        if (match[1]) assetUrls.add(match[1]);
+      }
+    }
+  } catch {
+    // Best effort if offline during installation.
+  }
+  assetUrls.delete('/');
+  await Promise.allSettled(
+    [...assetUrls].map(async (url) => {
+      const response = await fetch(url);
+      if (response.ok && response.type === 'basic') {
+        await cache.put(url, response);
+      }
+    }),
+  );
+}
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(precacheShell().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {

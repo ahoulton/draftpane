@@ -22,6 +22,7 @@ import {
   ensureWritePermission,
   forgetFile,
   isFileHandle,
+  isMarkdownName,
   pickFileToOpen,
   pickSaveTarget,
   recallFile,
@@ -127,6 +128,7 @@ function updateStats(): void {
 
 function afterLoad(): void {
   currentMode = resolveModeForContent(editor.text, settings.defaultMode);
+  currentView = settings.defaultView;
   applyMode();
   updateStats();
   setSaveState(doc.kind === 'file' ? (fileDirty() ? 'dirty' : 'saved') : 'saved');
@@ -268,6 +270,10 @@ async function leaveCurrent(): Promise<boolean> {
 }
 
 async function openHandle(handle: FileSystemFileHandle): Promise<void> {
+  if (!isMarkdownName(handle.name)) {
+    notify(`“${handle.name}” isn’t a Markdown or text file`);
+    return;
+  }
   let file: File;
   try {
     file = await handle.getFile();
@@ -304,6 +310,10 @@ async function newDraft(): Promise<void> {
 }
 
 async function importAsDraft(file: File): Promise<void> {
+  if (!isMarkdownName(file.name)) {
+    notify(`“${file.name}” isn’t a Markdown or text file`);
+    return;
+  }
   const text = await file.text();
   if (!(await leaveCurrent())) return;
   try {
@@ -735,7 +745,7 @@ function setupDragAndDrop(): void {
 
 async function openDropped(file: File | null, handlePromise: Promise<FileSystemHandle | null>): Promise<void> {
   if (!file) return;
-  if (!/\.(md|markdown|txt)$/i.test(file.name)) {
+  if (!isMarkdownName(file.name)) {
     notify(`“${file.name}” isn’t a Markdown or text file`);
     return;
   }
