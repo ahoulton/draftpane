@@ -108,4 +108,11 @@ describe('renderMarkdown', () => {
     expect(html).toContain('$$x_0');
     expect(elapsedMs).toBeLessThan(500);
   });
+
+  it('does not let an unclosed $$ in a blockquote suppress later display math blocks', () => {
+    const html = renderMarkdown('> $$unclosed\n\n$$\n\\frac{1}{2}\n$$');
+    expect(html).toContain('<blockquote>');
+    expect(html).toContain('$$unclosed');
+    expect(html).toContain('class="katex-display"');
+  });
 });

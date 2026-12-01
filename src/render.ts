@@ -10,7 +10,7 @@ interface MathRenderEnv {
   nonce: string;
   slots: string[];
   macros: Record<string, string>;
-  unclosedFromBySrc: Map<string, number>;
+  unclosedFromBySrc: Map<string, Map<number, number>>;
 }
 
 function isEscaped(src: string, index: number): boolean {
@@ -46,9 +46,9 @@ function mathBlock(state: StateBlock, startLine: number, endLine: number, silent
   }
 
   const env = state.env as MathRenderEnv | undefined;
-  const unclosedFrom = env?.unclosedFromBySrc?.get(state.src);
+  const byEndLine = env?.unclosedFromBySrc?.get(state.src);
+  const unclosedFrom = byEndLine?.get(endLine);
   if (unclosedFrom !== undefined && startLine >= unclosedFrom) return false;
-
   let nextLine = startLine;
   let foundClose = false;
   let brokeEarly = false;
@@ -74,7 +74,12 @@ function mathBlock(state: StateBlock, startLine: number, endLine: number, silent
 
   if (!foundClose) {
     if (!brokeEarly && env?.unclosedFromBySrc) {
-      env.unclosedFromBySrc.set(state.src, unclosedFrom === undefined ? startLine : Math.min(unclosedFrom, startLine));
+      let map = byEndLine;
+      if (!map) {
+        map = new Map();
+        env.unclosedFromBySrc.set(state.src, map);
+      }
+      map.set(endLine, unclosedFrom === undefined ? startLine : Math.min(unclosedFrom, startLine));
     }
     return false;
   }
