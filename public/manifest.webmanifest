@@ -7,6 +7,18 @@
   "display": "standalone",
   "background_color": "#faf9f6",
   "theme_color": "#faf9f6",
+  "launch_handler": {
+    "client_mode": "focus-existing"
+  },
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "text/markdown": [".md", ".markdown"],
+        "text/plain": [".txt"]
+      }
+    }
+  ],
   "icons": [
     {
       "src": "/icon-192.png",

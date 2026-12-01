@@ -1,4 +1,4 @@
-const CACHE_NAME = 'draftpane-v0.2.0';
+const CACHE_NAME = 'draftpane-v0.3.0';
 const SHELL_URLS = [
   '/',
   '/manifest.webmanifest',

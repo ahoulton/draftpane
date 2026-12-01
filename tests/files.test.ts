@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACCEPT, chooseFileFallback, pickFileToOpen } from '../src/files';
+import { ACCEPT, chooseFileFallback, pickFileToOpen, setupLaunchQueue } from '../src/files';
 
 function setUserAgent(userAgent: string): void {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
@@ -148,5 +148,41 @@ describe('chooseFileFallback', () => {
     await expect(secondPromise).resolves.toBe(chosen);
     expect(secondInput.isConnected).toBe(false);
     expect(document.body.querySelector('input[type="file"]')).toBeNull();
+  });
+});
+
+describe('setupLaunchQueue', () => {
+  const originalLaunchQueue = window.launchQueue;
+
+  afterEach(() => {
+    window.launchQueue = originalLaunchQueue;
+    vi.restoreAllMocks();
+  });
+
+  it('returns false when launchQueue is unavailable', () => {
+    delete window.launchQueue;
+    expect(setupLaunchQueue(vi.fn())).toBe(false);
+  });
+
+  it('registers a consumer and forwards the launched file handle', () => {
+    let consumer: ((params: LaunchParams) => void | Promise<void>) | undefined;
+    window.launchQueue = {
+      setConsumer: (fn) => {
+        consumer = fn;
+      },
+    };
+    const onLaunchFile = vi.fn();
+
+    expect(setupLaunchQueue(onLaunchFile)).toBe(true);
+    expect(consumer).toBeDefined();
+
+    const dirHandle = { kind: 'directory', name: 'notes' } as FileSystemHandle;
+    const fileHandle = { kind: 'file', name: 'readme.md' } as FileSystemFileHandle;
+    consumer!({ files: [dirHandle, fileHandle] });
+    expect(onLaunchFile).toHaveBeenCalledTimes(1);
+    expect(onLaunchFile).toHaveBeenCalledWith(fileHandle);
+
+    consumer!({ files: [] });
+    expect(onLaunchFile).toHaveBeenCalledTimes(1);
   });
 });

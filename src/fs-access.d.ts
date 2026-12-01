@@ -53,3 +53,16 @@ interface Window {
   showSaveFilePicker?(options?: SaveFilePickerOptions): Promise<FileSystemFileHandle>;
   FileSystemObserver?: FileSystemObserverConstructor;
 }
+
+interface LaunchParams {
+  readonly files: readonly FileSystemHandle[];
+  readonly targetURL?: string;
+}
+
+interface LaunchQueue {
+  setConsumer(consumer: (launchParams: LaunchParams) => void | Promise<void>): void;
+}
+
+interface Window {
+  launchQueue?: LaunchQueue;
+}

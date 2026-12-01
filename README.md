@@ -9,13 +9,14 @@ Live at [draftpane.houlton.dev](https://draftpane.houlton.dev).
 - **Browser drafts** — a scratchpad that autosaves to `localStorage` (debounced 400 ms, plus <kbd>Ctrl/Cmd+S</kbd>). Multiple drafts with a switcher in the File Details popover.
 - **Disk files** — open `.md` files with the File System Access API, edit, and save straight back to disk (debounced 1000 ms). Content never touches `localStorage`. Reopens the last file on return; watches for external changes.
 - **Write mode** — CodeMirror 6 with a hybrid live preview: Markdown syntax in your writing face, rendered-formatted emphasis for the rest.
-- **Read mode** — full formatted preview (<kbd>Ctrl/Cmd+E</kbd> toggles), with a **Raw** switch to see the plain Markdown source instead.
-- **File Details popover** — rename (via `handle.move()` on disk, visual-only otherwise), Change Location (Save As), link status, drafts, import/export, storage usage, danger zone.
+- **Read mode** — full formatted preview (<kbd>Ctrl/Cmd+E</kbd> toggles) with responsive typography, plus a **Raw File** switch to see the plain Markdown source instead.
+- **LaTeX & variable definitions** — inline (`$...$`) and display (`$$...$$`) LaTeX math rendered locally via KaTeX (including document-scoped `\newcommand`/`\def` macros), plus concise definition lists (`Term` / `: definition`).
+- **File menu** — accessible via the **Files** button next to the save status: rename, save to disk / change location, link status, browser drafts with inline storage management, import/export, and delete draft.
 - **Stats** — live word count and reading time in the footer.
-- **Themes & Settings** — system, light, and dark themes (with a pre-paint inline script so dark mode never flashes), plus a bottom-right Settings menu for theme, default mode (`Auto` opens empty docs in Write and non-empty docs in Read), default view, and app installation.
+- **Themes & Settings** — system, light, and dark themes (with a pre-paint inline script so dark mode never flashes) in the bottom-right Settings menu, alongside default mode (`Auto` opens empty docs in Write and non-empty docs in Read), default view, and app installation.
 - **System fonts** — native system sans, serif, and monospace stacks with zero external or bundled font downloads.
-- **Chrome / PWA installable** — includes a web app manifest and service worker so Chrome can prompt to install DraftPane as a standalone app (or manually from Settings).
-- **Sanitized HTML** — markdown-it output runs through DOMPurify; external links get `rel="noopener"`.
+- **PWA & file handling** — installable via web app manifest and service worker, with OS file handling (`file_handlers` / `launchQueue`) to open `.md`, `.markdown`, and `.txt` files directly from the file manager.
+- **Sanitized HTML** — markdown-it output runs through DOMPurify; external links get `rel="noopener noreferrer"`.
 
 ## Development
 
