@@ -99,4 +99,13 @@ describe('renderMarkdown', () => {
     expect(html).toContain('<dd>mass (kg)</dd>');
     expect(html).toContain('class="katex"');
   });
+
+  it('handles many unclosed $$ paragraphs without quadratic rescanning', () => {
+    const source = Array.from({ length: 2000 }, (_, i) => `$$x_${i}`).join('\n\n');
+    const start = performance.now();
+    const html = renderMarkdown(source);
+    const elapsedMs = performance.now() - start;
+    expect(html).toContain('$$x_0');
+    expect(elapsedMs).toBeLessThan(500);
+  });
 });

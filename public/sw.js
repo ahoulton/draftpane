@@ -32,9 +32,28 @@ async function precacheShell() {
     }),
   );
 
+  const fontUrls = new Set();
+  for (const [url, response] of fetchedAssets) {
+    if (!url.endsWith('.css')) continue;
+    const css = await response.clone().text();
+    for (const match of css.matchAll(/url\(["']?(\/assets\/[^"')]+\.woff2)["']?\)/g)) {
+      if (match[1] && !assetUrls.has(match[1])) fontUrls.add(match[1]);
+    }
+  }
+
+  const fetchedFonts = await Promise.all(
+    [...fontUrls].map(async (url) => {
+      const response = await fetch(url);
+      if (!response.ok || response.type !== 'basic') {
+        throw new Error(`Failed to fetch shell asset ${url}: ${response.status}`);
+      }
+      return [url, response];
+    }),
+  );
+
   const cache = await caches.open(CACHE_NAME);
   await cache.put('/', indexResponse);
-  await Promise.all(fetchedAssets.map(([url, response]) => cache.put(url, response)));
+  await Promise.all([...fetchedAssets, ...fetchedFonts].map(([url, response]) => cache.put(url, response)));
 }
 
 self.addEventListener('install', (event) => {

@@ -908,7 +908,9 @@ async function restoreFileFromLastSession(): Promise<void> {
     notify(`“${handle.name}” isn’t a Markdown or text file`);
     return;
   }
-  if (await ensureWritePermission(handle, false)) {
+  const permitted = await ensureWritePermission(handle, false);
+  if (launchedFromFile) return;
+  if (permitted) {
     await openHandle(handle, name);
     return;
   }

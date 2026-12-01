@@ -10,6 +10,7 @@ interface MathRenderEnv {
   nonce: string;
   slots: string[];
   macros: Record<string, string>;
+  unclosedFromBySrc: Map<string, number>;
 }
 
 function isEscaped(src: string, index: number): boolean {
@@ -44,15 +45,23 @@ function mathBlock(state: StateBlock, startLine: number, endLine: number, silent
     return true;
   }
 
+  const env = state.env as MathRenderEnv | undefined;
+  const unclosedFrom = env?.unclosedFromBySrc?.get(state.src);
+  if (unclosedFrom !== undefined && startLine >= unclosedFrom) return false;
+
   let nextLine = startLine;
   let foundClose = false;
+  let brokeEarly = false;
   let closeLineEnd = '';
 
   while (nextLine + 1 < endLine) {
     nextLine++;
     const lineStart = state.bMarks[nextLine]! + state.tShift[nextLine]!;
     const lineMax = state.eMarks[nextLine]!;
-    if (lineStart < lineMax && state.sCount[nextLine]! < state.blkIndent) break;
+    if (lineStart < lineMax && state.sCount[nextLine]! < state.blkIndent) {
+      brokeEarly = true;
+      break;
+    }
 
     const line = state.src.slice(lineStart, lineMax);
     const trimmed = line.trimEnd();
@@ -63,7 +72,12 @@ function mathBlock(state: StateBlock, startLine: number, endLine: number, silent
     }
   }
 
-  if (!foundClose) return false;
+  if (!foundClose) {
+    if (!brokeEarly && env?.unclosedFromBySrc) {
+      env.unclosedFromBySrc.set(state.src, unclosedFrom === undefined ? startLine : Math.min(unclosedFrom, startLine));
+    }
+    return false;
+  }
   if (silent) return true;
 
   const lines: string[] = [];
@@ -259,6 +273,7 @@ export function renderMarkdown(source: string): string {
     nonce: `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`,
     slots: [],
     macros: {},
+    unclosedFromBySrc: new Map(),
   };
   const sanitized = DOMPurify.sanitize(markdown.render(source, env));
   if (env.slots.length === 0) return sanitized;
