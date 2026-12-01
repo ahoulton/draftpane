@@ -56,4 +56,63 @@ describe('renderMarkdown', () => {
     const html = renderMarkdown('```\n<div>raw</div>\n```');
     expect(html).toContain('&lt;div&gt;');
   });
+
+  it('renders inline and display LaTeX math with KaTeX', () => {
+    const html = renderMarkdown('Energy is $E = mc^2$.\n\n$$\n\\frac{a}{b}\n$$');
+    expect(html).toContain('class="katex"');
+    expect(html).toContain('class="katex-display"');
+    expect(html).toContain('<math');
+  });
+
+  it('renders single-line display math blocks', () => {
+    const html = renderMarkdown('$$x^2 + y^2 = z^2$$');
+    expect(html).toContain('class="katex-display"');
+  });
+
+  it('does not treat currency values or code as LaTeX math', () => {
+    const html = renderMarkdown('Costs $5 and $10, range $5-$10, code `$x$`.');
+    expect(html).not.toContain('class="katex"');
+    expect(html).toContain('$5 and $10');
+    expect(html).toContain('<code>$x$</code>');
+  });
+
+  it('supports document-scoped LaTeX macro definitions without leaking between renders', () => {
+    const withMacro = renderMarkdown('$$\\newcommand{\\myVec}{\\mathbf{v}}$$\n\n$\\myVec \\in \\mathbb{R}^3$');
+    expect(withMacro).toContain('class="katex"');
+    expect(withMacro).not.toContain('#cc0000');
+
+    const withoutMacro = renderMarkdown('$\\myVec$');
+    expect(withoutMacro).toContain('#cc0000');
+  });
+
+  it('safely escapes or blocks XSS payloads inside LaTeX math', () => {
+    const html = renderMarkdown('$\\text{<script>alert(1)</script>}$ and $\\href{javascript:alert(1)}{click}$');
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('href="javascript:');
+  });
+
+  it('renders concise variable definitions as definition lists with math', () => {
+    const html = renderMarkdown('$F$\n: force (N)\n$m$\n: mass (kg)');
+    expect(html).toContain('<dl>');
+    expect(html).toContain('<dt>');
+    expect(html).toContain('<dd>force (N)</dd>');
+    expect(html).toContain('<dd>mass (kg)</dd>');
+    expect(html).toContain('class="katex"');
+  });
+
+  it('handles many unclosed $$ paragraphs without quadratic rescanning', () => {
+    const source = Array.from({ length: 2000 }, (_, i) => `$$x_${i}`).join('\n\n');
+    const start = performance.now();
+    const html = renderMarkdown(source);
+    const elapsedMs = performance.now() - start;
+    expect(html).toContain('$$x_0');
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it('does not let an unclosed $$ in a blockquote suppress later display math blocks', () => {
+    const html = renderMarkdown('> $$unclosed\n\n$$\n\\frac{1}{2}\n$$');
+    expect(html).toContain('<blockquote>');
+    expect(html).toContain('$$unclosed');
+    expect(html).toContain('class="katex-display"');
+  });
 });

@@ -24,7 +24,7 @@
   <body>
     <div class="app">
       <header class="topbar">
-        <div class="file-area">
+        <div id="file-area" class="file-area">
           <button type="button" id="file-button" class="file-button" popovertarget="file-popover" aria-haspopup="dialog">
             <span id="file-name" class="file-name">untitled.md</span>
             <span class="file-status">
@@ -32,25 +32,17 @@
               <span id="status-text">Saved to Browser</span>
             </span>
           </button>
+          <button type="button" id="file-menu-button" class="file-menu-button" popovertarget="file-popover" aria-haspopup="dialog" aria-label="Open file menu">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+            <span>Files</span>
+          </button>
         </div>
         <div class="controls">
-          <div class="controls-row">
-            <div class="pill" role="radiogroup" aria-label="Mode">
-              <button type="button" role="radio" class="pill-option" data-mode="read" aria-checked="false">Read</button>
-              <button type="button" role="radio" class="pill-option" data-mode="write" aria-checked="true">Write</button>
-            </div>
-            <button type="button" id="theme-button" class="icon-button" aria-label="Theme: System">
-              <svg viewBox="0 0 24 24" aria-hidden="true" class="theme-icon theme-icon-system">
-                <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" />
-              </svg>
-              <svg viewBox="0 0 24 24" aria-hidden="true" class="theme-icon theme-icon-light">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-              </svg>
-              <svg viewBox="0 0 24 24" aria-hidden="true" class="theme-icon theme-icon-dark">
-                <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />
-              </svg>
-            </button>
+          <div class="pill" role="radiogroup" aria-label="Mode">
+            <button type="button" role="radio" class="pill-option" data-mode="read" aria-checked="false">Read</button>
+            <button type="button" role="radio" class="pill-option" data-mode="write" aria-checked="true">Write</button>
           </div>
           <div class="view-switch" role="radiogroup" aria-label="View">
             <button type="button" role="radio" class="view-option" data-view="formatted" aria-checked="true">Formatted</button>
@@ -69,8 +61,6 @@
           <span>Words: <span id="stat-words">0</span></span>
           <span class="divider" aria-hidden="true"></span>
           <span>Time: <span id="stat-time">0</span> min read</span>
-          <span class="divider" aria-hidden="true"></span>
-          <span>Mode: <span id="stat-mode">Write</span></span>
         </div>
         <button
           type="button"
@@ -89,9 +79,9 @@
       </footer>
     </div>
 
-    <div id="file-popover" class="popover" popover role="dialog" aria-label="File details">
+    <div id="file-popover" class="popover file-popover" popover role="dialog" aria-label="File menu">
       <form id="rename-form" class="section">
-        <label class="section-label" for="rename-input">Rename File</label>
+        <label class="section-label" for="rename-input">File Name</label>
         <div class="row">
           <input id="rename-input" class="input" type="text" autocomplete="off" spellcheck="false" required />
           <button type="submit" class="btn btn-primary">Save</button>
@@ -100,44 +90,36 @@
       </form>
 
       <section class="section">
-        <h2 class="section-label">File Location</h2>
+        <h2 class="section-label">File</h2>
         <div class="row row-between">
           <span id="location-text" class="value">Browser Storage</span>
-          <button type="button" id="change-location" class="btn">Change Location…</button>
+          <button type="button" id="change-location" class="btn btn-sm">Save to Disk…</button>
         </div>
-        <div id="link-row" class="row row-between" hidden>
+        <div id="link-row" class="row row-between link-row" hidden>
           <span id="link-badge" class="badge"></span>
-          <button type="button" id="close-file" class="btn">Close File</button>
+          <button type="button" id="close-file" class="btn btn-sm">Close</button>
         </div>
+        <div class="row file-actions-row">
+          <button type="button" id="import-file" class="btn btn-sm">Open File…</button>
+          <button type="button" id="export-file" class="btn btn-sm">Export…</button>
+        </div>
+        <p class="hint">Drop a <code>.md</code> file onto the window to open.</p>
       </section>
 
       <section class="section">
-        <div class="row row-between">
+        <div class="row row-between section-header">
           <h2 class="section-label">Browser Drafts</h2>
-          <button type="button" id="new-draft" class="btn btn-quiet">+ New Draft</button>
+          <button type="button" id="new-draft" class="btn btn-sm btn-quiet">+ New Draft</button>
         </div>
         <ul id="draft-list" class="draft-list"></ul>
-      </section>
-
-      <section class="section">
-        <h2 class="section-label">Import / Export</h2>
-        <div class="row">
-          <button type="button" id="export-file" class="btn">Export to Local File…</button>
-          <button type="button" id="import-file" class="btn">Import New File…</button>
-        </div>
-        <p class="hint">You can also drop a <code>.md</code> file anywhere on the window.</p>
-      </section>
-
-      <section class="section">
-        <h2 class="section-label">Storage Management</h2>
-        <div class="row row-between">
-          <span class="value">LocalStorage <span id="storage-usage" class="muted"></span></span>
-          <button type="button" id="clear-browser" class="btn">Clear from Browser</button>
+        <div class="row row-between storage-row">
+          <span id="storage-usage" class="muted"></span>
+          <button type="button" id="clear-browser" class="btn btn-xs btn-quiet-danger">Clear Storage</button>
         </div>
       </section>
 
       <section id="danger-zone" class="section danger-zone">
-        <button type="button" id="delete-draft" class="btn btn-danger btn-block">Delete Draft Permanently</button>
+        <button type="button" id="delete-draft" class="btn btn-sm btn-danger btn-block">Delete Current Draft</button>
       </section>
     </div>
 

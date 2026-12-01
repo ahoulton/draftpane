@@ -17,6 +17,15 @@ export function isFileHandle(handle: FileSystemHandle | null | undefined): handl
   return handle?.kind === 'file';
 }
 
+export function setupLaunchQueue(onLaunchFile: (handle: FileSystemFileHandle) => void | Promise<void>): boolean {
+  if (!window.launchQueue) return false;
+  window.launchQueue.setConsumer((launchParams) => {
+    const handle = launchParams.files.find(isFileHandle);
+    if (handle) void onLaunchFile(handle);
+  });
+  return true;
+}
+
 function isAbort(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }

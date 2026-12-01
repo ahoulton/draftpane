@@ -1,3 +1,4 @@
+import 'katex/dist/katex.min.css';
 import './styles.css';
 
 import { MarkdownEditor } from './editor';
@@ -27,6 +28,7 @@ import {
   pickSaveTarget,
   recallFile,
   rememberFile,
+  setupLaunchQueue,
   chooseFileFallback,
   supportsFileAccess,
   writeText,
@@ -70,13 +72,13 @@ let watcher: FileSystemObserver | null = null;
 let watcherActive = false;
 let resolvingExternal = false;
 let clearingBrowser = false;
+let launchedFromFile = false;
 const saveDraftSoon = debounce(() => saveDraft(), DRAFT_AUTOSAVE_MS);
 const saveDiskSoon = debounce(() => {
   void saveDisk();
 }, DISK_AUTOSAVE_MS);
 const statsSoon = debounce(() => updateStats(), STATS_DEBOUNCE_MS);
 
-const fileButton = byId<HTMLButtonElement>('file-button');
 const popover = byId<HTMLDivElement>('file-popover');
 const settingsButton = byId<HTMLButtonElement>('settings-button');
 const settingsPopover = byId<HTMLDivElement>('settings-popover');
@@ -109,10 +111,6 @@ function setSaveState(state: SaveState, error?: string | null): void {
   saveError = state === 'error' ? (error ?? 'Something went wrong') : null;
   byId('status-text').textContent = saveError ?? statusText(state);
   byId('file-name').textContent = displayName();
-  byId('stat-mode').textContent =
-    currentMode === 'read'
-      ? `Read${currentView === 'raw' ? ' (Raw)' : ''}`
-      : `Write${currentView === 'raw' ? ' (Raw)' : ''}`;
   document.title = `${displayName()} · DraftPane`;
 }
 
@@ -269,25 +267,31 @@ async function leaveCurrent(): Promise<boolean> {
   return true;
 }
 
+let openGeneration = 0;
+
 async function openHandle(handle: FileSystemFileHandle, customName?: string): Promise<boolean> {
   if (!isMarkdownName(handle.name)) {
     notify(`“${handle.name}” isn’t a Markdown or text file`);
     return false;
   }
+  const generation = ++openGeneration;
   let file: File;
   try {
     file = await handle.getFile();
   } catch (error) {
-    notify(describeError(error));
+    if (generation === openGeneration) notify(describeError(error));
     return false;
   }
-  if (!(await leaveCurrent())) return false;
+  if (generation !== openGeneration) return false;
+  if (!(await leaveCurrent()) || generation !== openGeneration) return false;
   const text = await file.text();
+  if (generation !== openGeneration) return false;
   const name = customName ?? handle.name;
   doc = { kind: 'file', handle, name, lastModified: file.lastModified, savedText: text };
   editor.load(text);
   watch(handle);
   await rememberFile({ handle, name });
+  if (generation !== openGeneration) return false;
   afterLoad();
   return true;
 }
@@ -581,23 +585,16 @@ function applyTheme(): void {
   const root = document.documentElement;
   if (settings.theme === 'system') delete root.dataset.theme;
   else root.dataset.theme = settings.theme;
-  const button = byId<HTMLButtonElement>('theme-button');
-  button.setAttribute('aria-label', `Theme: ${settings.theme[0]!.toUpperCase()}${settings.theme.slice(1)}`);
   saveSettings(localStorage, settings);
   if (settingsPopover.matches(':popover-open')) refreshSettingsPopover();
 }
-
-function cycleTheme(): void {
-  const order: ThemePreference[] = ['system', 'light', 'dark'];
-  settings.theme = order[(order.indexOf(settings.theme) + 1) % order.length]!;
-  applyTheme();
-}
-
 // ── File details popover ──────────────────────────────────────────────────────
 
 function refreshPopover(): void {
   const name = displayName();
-  byId<HTMLInputElement>('rename-input').value = name;
+  const renameInput = byId<HTMLInputElement>('rename-input');
+  renameInput.value = name;
+  renameInput.size = Math.min(44, Math.max(18, name.length + 2));
   byId('location-text').textContent = doc.kind === 'file' ? 'On Disk' : 'Browser Storage';
   const linkRow = byId('link-row');
   if (doc.kind === 'file') {
@@ -607,7 +604,10 @@ function refreshPopover(): void {
   } else {
     linkRow.hidden = true;
   }
-  byId('change-location').hidden = !supportsFileAccess;
+  const changeLocationButton = byId<HTMLButtonElement>('change-location');
+  changeLocationButton.hidden = !supportsFileAccess;
+  changeLocationButton.textContent = doc.kind === 'file' ? 'Change Location…' : 'Save to Disk…';
+  changeLocationButton.disabled = doc.kind === 'draft' && !isDraftDirty() && editor.text === '';
   byId('draft-list').replaceChildren(
     ...store.list().map((draft) => {
       const item = document.createElement('li');
@@ -631,7 +631,7 @@ function refreshPopover(): void {
     }),
   );
   const drafts = store.list();
-  byId('storage-usage').textContent = `· ${drafts.length} draft${drafts.length === 1 ? '' : 's'}, ${formatBytes(
+  byId('storage-usage').textContent = `${drafts.length} draft${drafts.length === 1 ? '' : 's'} · ${formatBytes(
     storageBytes(localStorage),
   )}`;
   byId('danger-zone').hidden = doc.kind !== 'draft';
@@ -649,11 +649,11 @@ function popoverRenameHint(): string {
 
 
 function positionPopover(): void {
-  const anchor = fileButton.getBoundingClientRect();
+  const area = byId('file-area').getBoundingClientRect();
   const width = popover.offsetWidth || 320;
-  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8));
+  const left = Math.max(8, Math.min(area.left, window.innerWidth - width - 8));
   popover.style.left = `${Math.round(left)}px`;
-  popover.style.top = `${Math.round(anchor.bottom + 10)}px`;
+  popover.style.top = `${Math.round(area.bottom + 10)}px`;
 }
 
 function refreshSettingsPopover(): void {
@@ -765,7 +765,6 @@ function setupChrome(): void {
   for (const option of document.querySelectorAll<HTMLButtonElement>('.view-option')) {
     option.addEventListener('click', () => setView(option.dataset.view as View));
   }
-  byId('theme-button').addEventListener('click', cycleTheme);
 
   popover.addEventListener('toggle', (event: ToggleEvent) => {
     if (event.newState !== 'open') return;
@@ -906,16 +905,18 @@ function setupChrome(): void {
 }
 
 async function restoreFileFromLastSession(): Promise<void> {
-  if (!supportsFileAccess) return;
+  if (!supportsFileAccess || launchedFromFile) return;
   const remembered = await recallFile();
-  if (!remembered) return;
+  if (!remembered || launchedFromFile) return;
   const { handle, name } = remembered;
   if (!isMarkdownName(handle.name)) {
     await forgetFile();
     notify(`“${handle.name}” isn’t a Markdown or text file`);
     return;
   }
-  if (await ensureWritePermission(handle, false)) {
+  const permitted = await ensureWritePermission(handle, false);
+  if (launchedFromFile) return;
+  if (permitted) {
     await openHandle(handle, name);
     return;
   }
@@ -932,4 +933,8 @@ setupChrome();
 installController.register();
 editor.load(store.read(doc.id));
 afterLoad();
+setupLaunchQueue(async (handle) => {
+  launchedFromFile = true;
+  await openHandle(handle);
+});
 void restoreFileFromLastSession();

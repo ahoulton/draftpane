@@ -1,5 +1,5 @@
-import { Compartment, EditorState, type Extension } from '@codemirror/state';
-import { EditorView, keymap, placeholder } from '@codemirror/view';
+import { Compartment, EditorState, RangeSetBuilder, type Extension } from '@codemirror/state';
+import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -35,9 +35,63 @@ const editorTheme = EditorView.theme({
   '.cm-content': { padding: '0', minHeight: '50vh', caretColor: 'var(--accent)' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
   '.cm-placeholder': { color: 'var(--fg-muted)' },
+  '.cm-md-math': { fontFamily: 'var(--font-mono)', fontSize: '0.9em', color: 'var(--accent)' },
 });
 
-const styling = (raw: boolean): Extension => (raw ? [] : syntaxHighlighting(livePreview));
+const mathSyntaxMark = Decoration.mark({ class: 'cm-md-syntax' });
+const mathBodyMark = Decoration.mark({ class: 'cm-md-math' });
+const INLINE_MATH = /(^|[^\\])(\$)([^\n$]+?)\$(?!\d)/g;
+
+function buildMathDecorations(view: EditorView): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  const ranges: { from: number; to: number; deco: Decoration }[] = [];
+
+  for (const { from, to } of view.visibleRanges) {
+    const startLine = view.state.doc.lineAt(from).number;
+    const endLine = view.state.doc.lineAt(to).number;
+    for (let n = startLine; n <= endLine; n++) {
+      const line = view.state.doc.line(n);
+      const text = line.text;
+      if (n > 1 && /^:\s+/.test(text) && view.state.doc.line(n - 1).text.trim() !== '') {
+        ranges.push({ from: line.from, to: line.from + 1, deco: mathSyntaxMark });
+      }
+      INLINE_MATH.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = INLINE_MATH.exec(text)) !== null) {
+        const prefix = match[1]!;
+        const dollarStart = line.from + match.index + prefix.length;
+        const body = match[3]!;
+        if (/^\s|\s$/.test(body) || body.startsWith('$')) continue;
+        const bodyStart = dollarStart + 1;
+        const bodyEnd = bodyStart + body.length;
+        ranges.push({ from: dollarStart, to: bodyStart, deco: mathSyntaxMark });
+        ranges.push({ from: bodyStart, to: bodyEnd, deco: mathBodyMark });
+        ranges.push({ from: bodyEnd, to: bodyEnd + 1, deco: mathSyntaxMark });
+      }
+    }
+  }
+
+  ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+  for (const r of ranges) builder.add(r.from, r.to, r.deco);
+  return builder.finish();
+}
+
+const mathLivePreview = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildMathDecorations(view);
+    }
+    update(update: ViewUpdate): void {
+      if (update.docChanged || update.viewportChanged) {
+        this.decorations = buildMathDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
+const styling = (raw: boolean): Extension => (raw ? [] : [syntaxHighlighting(livePreview), mathLivePreview]);
 const access = (readOnly: boolean): Extension =>
   readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [];
 
