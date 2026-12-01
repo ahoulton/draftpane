@@ -267,25 +267,31 @@ async function leaveCurrent(): Promise<boolean> {
   return true;
 }
 
+let openGeneration = 0;
+
 async function openHandle(handle: FileSystemFileHandle, customName?: string): Promise<boolean> {
   if (!isMarkdownName(handle.name)) {
     notify(`“${handle.name}” isn’t a Markdown or text file`);
     return false;
   }
+  const generation = ++openGeneration;
   let file: File;
   try {
     file = await handle.getFile();
   } catch (error) {
-    notify(describeError(error));
+    if (generation === openGeneration) notify(describeError(error));
     return false;
   }
-  if (!(await leaveCurrent())) return false;
+  if (generation !== openGeneration) return false;
+  if (!(await leaveCurrent()) || generation !== openGeneration) return false;
   const text = await file.text();
+  if (generation !== openGeneration) return false;
   const name = customName ?? handle.name;
   doc = { kind: 'file', handle, name, lastModified: file.lastModified, savedText: text };
   editor.load(text);
   watch(handle);
   await rememberFile({ handle, name });
+  if (generation !== openGeneration) return false;
   afterLoad();
   return true;
 }
