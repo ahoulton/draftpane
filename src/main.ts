@@ -607,12 +607,65 @@ function updateEditorWidth(): void {
   for (const { formula } of formulas) formula.style.zoom = '';
   const padding = horizontalPadding(preview);
   const natural = formulaWidths(formulas);
+  const tables = [...preview.querySelectorAll<HTMLTableElement>('table')];
+  const tableExtra = tableWidthDeficit(tables);
   let needed = DEFAULT_EDITOR_WIDTH;
   for (const width of natural) needed = Math.max(needed, width + padding);
+  if (tableExtra > 0) needed = Math.max(needed, preview.getBoundingClientRect().width + tableExtra);
   if (needed > DEFAULT_EDITOR_WIDTH) {
     canvas.style.setProperty('--editor-width', `${Math.ceil(Math.min(needed, canvas.clientWidth))}px`);
   }
   fitDisplayMath(formulas, natural);
+}
+
+/**
+ * How much wider the preview must be for every table to render at its natural width.
+ * `max-width: 100%` clamps a table to the box it already has, so measure at `max-content`
+ * with the cap removed. Comparing against the table's current container (which may be
+ * indented inside a list or blockquote) keeps the deficit independent of the column.
+ * Authored inline sizing wins over the measurement values and is restored afterwards;
+ * a legacy HTML `width` attribute is used in place of `max-content` so it is not
+ * overridden during measurement.
+ */
+function tableWidthDeficit(tables: HTMLTableElement[]): number {
+  const available = tables.map((table) => {
+    const container = table.parentElement;
+    return container ? container.clientWidth - horizontalPadding(container) : 0;
+  });
+  const authored = tables.map((table) => ({
+    width: table.style.getPropertyValue('width'),
+    widthPriority: table.style.getPropertyPriority('width'),
+    maxWidth: table.style.getPropertyValue('max-width'),
+    maxWidthPriority: table.style.getPropertyPriority('max-width'),
+  }));
+  for (const table of tables) {
+    const width = table.style.getPropertyValue('width');
+    if (!width || width === 'auto') table.style.setProperty('width', attributeWidth(table) || 'max-content');
+    if (!table.style.getPropertyValue('max-width')) table.style.setProperty('max-width', 'none');
+  }
+  const widths = tables.map((table) => table.getBoundingClientRect().width);
+  tables.forEach((table, index) => {
+    const saved = authored[index];
+    if (!saved) return;
+    table.style.setProperty('width', saved.width, saved.widthPriority);
+    table.style.setProperty('max-width', saved.maxWidth, saved.maxWidthPriority);
+  });
+  let deficit = 0;
+  tables.forEach((_, index) => {
+    deficit = Math.max(deficit, (widths[index] ?? 0) - (available[index] ?? 0));
+  });
+  return deficit;
+}
+
+/**
+ * The legacy HTML `width` attribute as a CSS length. Percentage widths scale with the
+ * column, so they are measured at `100%` to keep the column from growing for them.
+ */
+function attributeWidth(table: HTMLTableElement): string {
+  const value = table.getAttribute('width')?.trim() ?? '';
+  if (/^\d+(?:\.\d+)?%$/.test(value)) return '100%';
+  const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value);
+  return match ? `${match[1] ?? ''}px` : '';
 }
 
 interface DisplayFormula {
