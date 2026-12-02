@@ -59,6 +59,12 @@ const DISK_AUTOSAVE_MS = 1000;
 const STATS_DEBOUNCE_MS = 150;
 const DEFAULT_EDITOR_WIDTH = 720;
 const MAX_MATH_FIT_STEPS = 8;
+/** Bisection steps when fitting a table's math: precision is the widest formula / 2^n. */
+const TABLE_FIT_STEPS = 10;
+/** Sub-pixel slack before a formula counts as overflowing its container. */
+const MATH_FIT_TOLERANCE_PX = 0.5;
+/** Scale slightly below the exact fit so rounding never clips the last glyph. */
+const MATH_FIT_MARGIN = 0.995;
 
 const store = new DraftStore(localStorage);
 const settings: Settings = loadSettings(localStorage);
@@ -597,18 +603,42 @@ function refreshPreview(): void {
 function updateEditorWidth(): void {
   canvas.style.removeProperty('--editor-width');
   if (preview.hidden) return;
+  const formulas = displayFormulas();
+  for (const { formula } of formulas) formula.style.zoom = '';
   const padding = horizontalPadding(preview);
+  const natural = formulaWidths(formulas);
   let needed = DEFAULT_EDITOR_WIDTH;
-  for (const display of preview.querySelectorAll<HTMLElement>('.katex-display')) {
-    const formula = display.firstElementChild;
-    if (!(formula instanceof HTMLElement)) continue;
-    formula.style.zoom = '';
-    needed = Math.max(needed, formula.scrollWidth + padding);
-  }
+  for (const width of natural) needed = Math.max(needed, width + padding);
   if (needed > DEFAULT_EDITOR_WIDTH) {
     canvas.style.setProperty('--editor-width', `${Math.ceil(Math.min(needed, canvas.clientWidth))}px`);
   }
-  fitDisplayMath();
+  fitDisplayMath(formulas, natural);
+}
+
+interface DisplayFormula {
+  display: HTMLElement;
+  formula: HTMLElement;
+}
+
+function displayFormulas(): DisplayFormula[] {
+  const formulas: DisplayFormula[] = [];
+  for (const display of preview.querySelectorAll<HTMLElement>('.katex-display')) {
+    const formula = display.firstElementChild;
+    if (formula instanceof HTMLElement) formulas.push({ display, formula });
+  }
+  return formulas;
+}
+
+/**
+ * Formula widths at their current zoom, independent of the container. `scrollWidth` is
+ * not usable here: KaTeX's struts overhang the box by a few pixels, and a shrink-to-fit
+ * container (a table cell) narrows along with the formula, so it never reports a fit.
+ */
+function formulaWidths(formulas: DisplayFormula[]): number[] {
+  for (const { display } of formulas) display.style.width = 'max-content';
+  const widths = formulas.map(({ display }) => display.getBoundingClientRect().width);
+  for (const { display } of formulas) display.style.width = '';
+  return widths;
 }
 
 function horizontalPadding(element: HTMLElement): number {
@@ -616,19 +646,85 @@ function horizontalPadding(element: HTMLElement): number {
   return (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
 }
 
-/** Display math cannot wrap, so scale it down until it fits the column. */
-function fitDisplayMath(): void {
-  for (const display of preview.querySelectorAll<HTMLElement>('.katex-display')) {
-    const formula = display.firstElementChild;
-    if (!(formula instanceof HTMLElement)) continue;
-    formula.style.zoom = '';
-    for (let step = 0; step < MAX_MATH_FIT_STEPS; step++) {
-      if (display.clientWidth === 0 || display.scrollWidth <= display.clientWidth + 1) break;
-      const scale = (display.clientWidth / display.scrollWidth) * 0.995;
-      const current = parseFloat(formula.style.zoom) || 1;
-      formula.style.zoom = String(current * scale);
+/**
+ * Display math cannot wrap, so scale down any formula wider than it may be. Room is
+ * measured once, unscaled, so a container that shrinks with its content cannot feed
+ * back. Formulas in tables are fitted per table, since a cell grows to fit its formula.
+ */
+function fitDisplayMath(formulas: DisplayFormula[], natural: number[]): void {
+  const blocks: number[] = [];
+  const tables = new Map<HTMLTableElement, number[]>();
+  formulas.forEach(({ display }, index) => {
+    const table = display.closest('table');
+    if (!table) {
+      blocks.push(index);
+      return;
     }
+    const group = tables.get(table);
+    if (group) group.push(index);
+    else tables.set(table, [index]);
+  });
+  const pick = <T>(items: T[], indexes: number[]): T[] => indexes.flatMap((index) => items[index] ?? []);
+  const blockFormulas = pick(formulas, blocks);
+  const room = blockFormulas.map(({ display }) => display.getBoundingClientRect().width);
+  refineZoom(blockFormulas, room, pick(natural, blocks));
+  for (const [table, group] of tables) fitTable(table, pick(formulas, group), pick(natural, group));
+}
+
+/**
+ * Zoom is not perfectly linear for KaTeX output, so a few refinement steps converge on
+ * each formula's fixed target width, starting from its unscaled `natural` width.
+ */
+function refineZoom(formulas: DisplayFormula[], targets: number[], natural: number[]): void {
+  let widths = natural;
+  for (let step = 0; step < MAX_MATH_FIT_STEPS; step++) {
+    let scaled = false;
+    formulas.forEach(({ formula }, index) => {
+      const target = targets[index] ?? 0;
+      const width = widths[index] ?? 0;
+      if (target <= 0 || width <= target + MATH_FIT_TOLERANCE_PX) return;
+      const current = parseFloat(formula.style.zoom) || 1;
+      formula.style.zoom = String(current * (target / width) * MATH_FIT_MARGIN);
+      scaled = true;
+    });
+    if (!scaled) break;
+    widths = formulaWidths(formulas);
   }
+}
+
+/**
+ * A table only needs its math scaled when it cannot fit its container. Search for the
+ * largest width cap that lets it fit, scaling only the formulas wider than the cap, so
+ * the overflow is shared between them and narrow formulas keep their size. Table width
+ * grows with the cap and the container's width does not depend on the table, so the
+ * search cannot feed back. If the table overflows even with its math almost gone, the
+ * math is not what is in the way, so it keeps its natural size.
+ */
+function fitTable(table: HTMLTableElement, formulas: DisplayFormula[], natural: number[]): void {
+  const container = table.parentElement;
+  if (!container) return;
+  const limit = container.clientWidth - horizontalPadding(container) + MATH_FIT_TOLERANCE_PX;
+  const fitsWithCap = (cap: number): boolean => {
+    formulas.forEach(({ formula }, index) => {
+      const width = natural[index] ?? 0;
+      formula.style.zoom = width > cap ? String((cap / width) * MATH_FIT_MARGIN) : '';
+    });
+    return table.getBoundingClientRect().width <= limit;
+  };
+  const widest = Math.max(0, ...natural);
+  if (widest === 0 || fitsWithCap(widest)) return;
+  let fits = widest / 2 ** TABLE_FIT_STEPS;
+  if (!fitsWithCap(fits)) {
+    fitsWithCap(widest);
+    return;
+  }
+  let overflows = widest;
+  for (let step = 0; step < TABLE_FIT_STEPS; step++) {
+    const cap = (fits + overflows) / 2;
+    if (fitsWithCap(cap)) fits = cap;
+    else overflows = cap;
+  }
+  fitsWithCap(fits);
 }
 
 function applyTheme(): void {
