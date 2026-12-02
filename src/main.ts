@@ -607,12 +607,42 @@ function updateEditorWidth(): void {
   for (const { formula } of formulas) formula.style.zoom = '';
   const padding = horizontalPadding(preview);
   const natural = formulaWidths(formulas);
+  const tables = [...preview.querySelectorAll<HTMLTableElement>('table')];
+  const tableExtra = tableWidthDeficit(tables);
   let needed = DEFAULT_EDITOR_WIDTH;
   for (const width of natural) needed = Math.max(needed, width + padding);
+  if (tableExtra > 0) needed = Math.max(needed, preview.getBoundingClientRect().width + tableExtra);
   if (needed > DEFAULT_EDITOR_WIDTH) {
     canvas.style.setProperty('--editor-width', `${Math.ceil(Math.min(needed, canvas.clientWidth))}px`);
   }
   fitDisplayMath(formulas, natural);
+}
+
+/**
+ * How much wider the preview must be for every table to render at its natural width.
+ * `max-width: 100%` clamps a table to the box it already has, so measure at `max-content`
+ * with the cap removed. Comparing against the table's current container (which may be
+ * indented inside a list or blockquote) keeps the deficit independent of the column.
+ */
+function tableWidthDeficit(tables: HTMLTableElement[]): number {
+  const available = tables.map((table) => {
+    const container = table.parentElement;
+    return container ? container.clientWidth - horizontalPadding(container) : 0;
+  });
+  for (const table of tables) {
+    table.style.width = 'max-content';
+    table.style.maxWidth = 'none';
+  }
+  const widths = tables.map((table) => table.getBoundingClientRect().width);
+  for (const table of tables) {
+    table.style.width = '';
+    table.style.maxWidth = '';
+  }
+  let deficit = 0;
+  tables.forEach((_, index) => {
+    deficit = Math.max(deficit, (widths[index] ?? 0) - (available[index] ?? 0));
+  });
+  return deficit;
 }
 
 interface DisplayFormula {
