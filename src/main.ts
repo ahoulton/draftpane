@@ -697,7 +697,8 @@ function refineZoom(formulas: DisplayFormula[], targets: number[], natural: numb
  * largest width cap that lets it fit, scaling only the formulas wider than the cap, so
  * the overflow is shared between them and narrow formulas keep their size. Table width
  * grows with the cap and the container's width does not depend on the table, so the
- * search cannot feed back. If nothing fits, the narrowest cap tried is kept.
+ * search cannot feed back. If the table overflows even with its math almost gone, the
+ * math is not what is in the way, so it keeps its natural size.
  */
 function fitTable(table: HTMLTableElement, formulas: DisplayFormula[], natural: number[]): void {
   const container = table.parentElement;
@@ -712,14 +713,18 @@ function fitTable(table: HTMLTableElement, formulas: DisplayFormula[], natural: 
   };
   const widest = Math.max(0, ...natural);
   if (widest === 0 || fitsWithCap(widest)) return;
-  let fits = 0;
+  let fits = widest / 2 ** TABLE_FIT_STEPS;
+  if (!fitsWithCap(fits)) {
+    fitsWithCap(widest);
+    return;
+  }
   let overflows = widest;
   for (let step = 0; step < TABLE_FIT_STEPS; step++) {
     const cap = (fits + overflows) / 2;
     if (fitsWithCap(cap)) fits = cap;
     else overflows = cap;
   }
-  fitsWithCap(fits > 0 ? fits : overflows);
+  fitsWithCap(fits);
 }
 
 function applyTheme(): void {
