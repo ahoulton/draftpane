@@ -623,7 +623,9 @@ function updateEditorWidth(): void {
  * `max-width: 100%` clamps a table to the box it already has, so measure at `max-content`
  * with the cap removed. Comparing against the table's current container (which may be
  * indented inside a list or blockquote) keeps the deficit independent of the column.
- * Authored inline sizing wins over the measurement values and is restored afterwards.
+ * Authored inline sizing wins over the measurement values and is restored afterwards;
+ * a legacy HTML `width` attribute is used in place of `max-content` so it is not
+ * overridden during measurement.
  */
 function tableWidthDeficit(tables: HTMLTableElement[]): number {
   const available = tables.map((table) => {
@@ -638,7 +640,7 @@ function tableWidthDeficit(tables: HTMLTableElement[]): number {
   }));
   for (const table of tables) {
     const width = table.style.getPropertyValue('width');
-    if (!width || width === 'auto') table.style.setProperty('width', 'max-content');
+    if (!width || width === 'auto') table.style.setProperty('width', attributeWidth(table) || 'max-content');
     if (!table.style.getPropertyValue('max-width')) table.style.setProperty('max-width', 'none');
   }
   const widths = tables.map((table) => table.getBoundingClientRect().width);
@@ -653,6 +655,17 @@ function tableWidthDeficit(tables: HTMLTableElement[]): number {
     deficit = Math.max(deficit, (widths[index] ?? 0) - (available[index] ?? 0));
   });
   return deficit;
+}
+
+/**
+ * The legacy HTML `width` attribute as a CSS length. Percentage widths scale with the
+ * column, so they are measured at `100%` to keep the column from growing for them.
+ */
+function attributeWidth(table: HTMLTableElement): string {
+  const value = table.getAttribute('width')?.trim() ?? '';
+  if (/^\d+(?:\.\d+)?%$/.test(value)) return '100%';
+  const match = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value);
+  return match ? `${match[1] ?? ''}px` : '';
 }
 
 interface DisplayFormula {
