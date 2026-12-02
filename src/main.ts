@@ -59,6 +59,8 @@ const DISK_AUTOSAVE_MS = 1000;
 const STATS_DEBOUNCE_MS = 150;
 const DEFAULT_EDITOR_WIDTH = 720;
 const MAX_MATH_FIT_STEPS = 8;
+/** Bisection steps when fitting a table's math: precision is the widest formula / 2^n. */
+const TABLE_FIT_STEPS = 10;
 /** Sub-pixel slack before a formula counts as overflowing its container. */
 const MATH_FIT_TOLERANCE_PX = 0.5;
 /** Scale slightly below the exact fit so rounding never clips the last glyph. */
@@ -645,22 +647,44 @@ function horizontalPadding(element: HTMLElement): number {
 }
 
 /**
- * Display math cannot wrap, so scale down any formula wider than its container. The
- * room each formula has is measured once, unscaled, so a container that shrinks with
- * its content cannot feed back. Zoom is not perfectly linear for KaTeX output, so a
- * few refinement steps converge on that fixed target.
+ * Display math cannot wrap, so scale down any formula wider than it may be. Room is
+ * measured once, unscaled, so a container that shrinks with its content cannot feed
+ * back. Formulas in tables are fitted per table, since a cell grows to fit its formula.
  */
 function fitDisplayMath(formulas: DisplayFormula[], natural: number[]): void {
-  const room = formulas.map(({ display }) => roomFor(display));
+  const blocks: number[] = [];
+  const tables = new Map<HTMLTableElement, number[]>();
+  formulas.forEach(({ display }, index) => {
+    const table = display.closest('table');
+    if (!table) {
+      blocks.push(index);
+      return;
+    }
+    const group = tables.get(table);
+    if (group) group.push(index);
+    else tables.set(table, [index]);
+  });
+  const pick = <T>(items: T[], indexes: number[]): T[] => indexes.flatMap((index) => items[index] ?? []);
+  const blockFormulas = pick(formulas, blocks);
+  const room = blockFormulas.map(({ display }) => display.getBoundingClientRect().width);
+  refineZoom(blockFormulas, room, pick(natural, blocks));
+  for (const [table, group] of tables) fitTable(table, pick(formulas, group), pick(natural, group));
+}
+
+/**
+ * Zoom is not perfectly linear for KaTeX output, so a few refinement steps converge on
+ * each formula's fixed target width, starting from its unscaled `natural` width.
+ */
+function refineZoom(formulas: DisplayFormula[], targets: number[], natural: number[]): void {
   let widths = natural;
   for (let step = 0; step < MAX_MATH_FIT_STEPS; step++) {
     let scaled = false;
     formulas.forEach(({ formula }, index) => {
-      const available = room[index] ?? 0;
+      const target = targets[index] ?? 0;
       const width = widths[index] ?? 0;
-      if (available <= 0 || width <= available + MATH_FIT_TOLERANCE_PX) return;
+      if (target <= 0 || width <= target + MATH_FIT_TOLERANCE_PX) return;
       const current = parseFloat(formula.style.zoom) || 1;
-      formula.style.zoom = String(current * (available / width) * MATH_FIT_MARGIN);
+      formula.style.zoom = String(current * (target / width) * MATH_FIT_MARGIN);
       scaled = true;
     });
     if (!scaled) break;
@@ -669,16 +693,33 @@ function fitDisplayMath(formulas: DisplayFormula[], natural: number[]): void {
 }
 
 /**
- * Width a formula may use. A table cell grows to fit its formula, so when that pushes
- * the table past its container the cell has to give the overflow back.
+ * A table only needs its math scaled when it cannot fit its container. Search for the
+ * largest width cap that lets it fit, scaling only the formulas wider than the cap, so
+ * the overflow is shared between them and narrow formulas keep their size. Table width
+ * grows with the cap and the container's width does not depend on the table, so the
+ * search cannot feed back. If nothing fits, the narrowest cap tried is kept.
  */
-function roomFor(display: HTMLElement): number {
-  const room = display.getBoundingClientRect().width;
-  const table = display.closest('table');
-  const container = table?.parentElement;
-  if (!table || !container) return room;
-  const overflow = table.getBoundingClientRect().width - (container.clientWidth - horizontalPadding(container));
-  return overflow > MATH_FIT_TOLERANCE_PX ? room - overflow : room;
+function fitTable(table: HTMLTableElement, formulas: DisplayFormula[], natural: number[]): void {
+  const container = table.parentElement;
+  if (!container) return;
+  const limit = container.clientWidth - horizontalPadding(container) + MATH_FIT_TOLERANCE_PX;
+  const fitsWithCap = (cap: number): boolean => {
+    formulas.forEach(({ formula }, index) => {
+      const width = natural[index] ?? 0;
+      formula.style.zoom = width > cap ? String((cap / width) * MATH_FIT_MARGIN) : '';
+    });
+    return table.getBoundingClientRect().width <= limit;
+  };
+  const widest = Math.max(0, ...natural);
+  if (widest === 0 || fitsWithCap(widest)) return;
+  let fits = 0;
+  let overflows = widest;
+  for (let step = 0; step < TABLE_FIT_STEPS; step++) {
+    const cap = (fits + overflows) / 2;
+    if (fitsWithCap(cap)) fits = cap;
+    else overflows = cap;
+  }
+  fitsWithCap(fits > 0 ? fits : overflows);
 }
 
 function applyTheme(): void {
