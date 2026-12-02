@@ -30,13 +30,10 @@
             <span class="file-status">
               <span id="status-dot" class="status-dot" data-state="saved" aria-hidden="true"></span>
               <span id="status-text">Saved to Browser</span>
+              <svg class="file-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
             </span>
-          </button>
-          <button type="button" id="file-menu-button" class="file-menu-button" popovertarget="file-popover" aria-haspopup="dialog" aria-label="Open file menu">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-            <span>Files</span>
           </button>
         </div>
         <div class="controls">
@@ -51,7 +48,7 @@
         </div>
       </header>
 
-      <main class="canvas">
+      <main id="canvas" class="canvas">
         <div id="editor" class="editor-host"></div>
         <article id="preview" class="preview" hidden></article>
       </main>
@@ -149,6 +146,15 @@
           <button type="button" role="radio" class="setting-option" data-setting-view="formatted" aria-checked="true">Formatted</button>
           <button type="button" role="radio" class="setting-option" data-setting-view="raw" aria-checked="false">Raw File</button>
         </div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-label">Reopen Last File</h2>
+        <div class="setting-group" role="radiogroup" aria-label="Reopen last file">
+          <button type="button" role="radio" class="setting-option" data-setting-reopen="on" aria-checked="true">On</button>
+          <button type="button" role="radio" class="setting-option" data-setting-reopen="off" aria-checked="false">Off</button>
+        </div>
+        <p class="hint">Reopen the last disk file on launch and prompt when the browser needs permission again.</p>
       </section>
 
       <section class="section">

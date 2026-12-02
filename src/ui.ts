@@ -37,10 +37,15 @@ export interface ToastAction {
   run(): void;
 }
 
+export interface ToastOptions {
+  /** Invoked when the user explicitly dismisses the toast. */
+  onDismiss?: () => void;
+}
+
 let toastTimer: number | undefined;
 
 /** Transient status message; replaces any message already showing. */
-export function notify(message: string, action?: ToastAction): void {
+export function notify(message: string, action?: ToastAction, options?: ToastOptions): void {
   const toast = byId('toast');
   const text = document.createElement('span');
   text.textContent = message;
@@ -55,6 +60,19 @@ export function notify(message: string, action?: ToastAction): void {
       action.run();
     });
     toast.append(button);
+  }
+  if (options?.onDismiss) {
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'toast-dismiss';
+    dismiss.setAttribute('aria-label', 'Dismiss');
+    dismiss.textContent = '×';
+    dismiss.addEventListener('click', () => {
+      clearTimeout(toastTimer);
+      toast.hidden = true;
+      options.onDismiss?.();
+    });
+    toast.append(dismiss);
   }
   toast.hidden = false;
   clearTimeout(toastTimer);
