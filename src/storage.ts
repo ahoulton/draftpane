@@ -19,6 +19,8 @@ export interface Settings {
   theme: ThemePreference;
   defaultMode: DefaultModePreference;
   defaultView: View;
+  /** Reopen the last disk file on launch, prompting when permission lapsed. */
+  reopenLastFile: boolean;
 }
 
 /** Every DraftPane key starts with this; `index.html` reads the settings key before first paint. */
@@ -26,6 +28,7 @@ export const STORAGE_PREFIX = 'draftpane:';
 const INDEX_KEY = `${STORAGE_PREFIX}drafts`;
 const SETTINGS_KEY = `${STORAGE_PREFIX}settings`;
 const APP_INSTALL_KEY = `${STORAGE_PREFIX}app_install`;
+const REOPEN_DISMISSED_KEY = `${STORAGE_PREFIX}reopen_dismissed`;
 const contentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
 
 export const DEFAULT_DRAFT_NAME = 'untitled.md';
@@ -145,7 +148,12 @@ export class DraftStore {
   }
 }
 
-const DEFAULT_SETTINGS: Settings = { theme: 'system', defaultMode: 'auto', defaultView: 'formatted' };
+const DEFAULT_SETTINGS: Settings = {
+  theme: 'system',
+  defaultMode: 'auto',
+  defaultView: 'formatted',
+  reopenLastFile: true,
+};
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
@@ -166,6 +174,8 @@ export function loadSettings(storage: Storage): Settings {
       ['formatted', 'raw'],
       DEFAULT_SETTINGS.defaultView,
     ),
+    reopenLastFile:
+      typeof stored.reopenLastFile === 'boolean' ? stored.reopenLastFile : DEFAULT_SETTINGS.reopenLastFile,
   };
 }
 
@@ -194,6 +204,20 @@ export function saveAppInstallState(storage: Storage, state: AppInstallState): v
     storage.setItem(APP_INSTALL_KEY, state);
   } catch {
     // App install state is a convenience; a full quota must not break the editor.
+  }
+}
+
+/** Whether the user dismissed the launch prompt for the remembered disk file. */
+export function loadReopenDismissed(storage: Storage): boolean {
+  return storage.getItem(REOPEN_DISMISSED_KEY) === '1';
+}
+
+export function saveReopenDismissed(storage: Storage, dismissed: boolean): void {
+  try {
+    if (dismissed) storage.setItem(REOPEN_DISMISSED_KEY, '1');
+    else storage.removeItem(REOPEN_DISMISSED_KEY);
+  } catch {
+    // Prompt dismissals are a convenience; a full quota must not break the editor.
   }
 }
 

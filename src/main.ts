@@ -8,8 +8,10 @@ import { debounce } from './debounce';
 import {
   DraftStore,
   clearBrowserData,
-  resolveModeForContent,
+  loadReopenDismissed,
   loadSettings,
+  resolveModeForContent,
+  saveReopenDismissed,
   saveSettings,
   storageBytes,
   type DefaultModePreference,
@@ -55,6 +57,8 @@ type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
 const DRAFT_AUTOSAVE_MS = 400;
 const DISK_AUTOSAVE_MS = 1000;
 const STATS_DEBOUNCE_MS = 150;
+const DEFAULT_EDITOR_WIDTH = 720;
+const MAX_MATH_FIT_STEPS = 8;
 
 const store = new DraftStore(localStorage);
 const settings: Settings = loadSettings(localStorage);
@@ -84,6 +88,7 @@ const settingsButton = byId<HTMLButtonElement>('settings-button');
 const settingsPopover = byId<HTMLDivElement>('settings-popover');
 const installBanner = byId('install-banner');
 const preview = byId('preview');
+const canvas = byId('canvas');
 
 const installController = createInstallController({
   storage: localStorage,
@@ -291,6 +296,7 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
   editor.load(text);
   watch(handle);
   await rememberFile({ handle, name });
+  saveReopenDismissed(localStorage, false);
   if (generation !== openGeneration) return false;
   afterLoad();
   return true;
@@ -358,6 +364,7 @@ async function changeLocation(): Promise<void> {
     doc = { kind: 'file', handle, name: handle.name, lastModified, savedText: text };
     watch(handle);
     await rememberFile({ handle, name: handle.name });
+    saveReopenDismissed(localStorage, false);
     setSaveState('saved');
     notify('Saved to disk — the document is now synced with that file');
   } catch (error) {
@@ -549,6 +556,7 @@ function applyMode(): void {
   byId('editor').hidden = formattedVisible;
   editor.present({ raw: currentView === 'raw', readOnly: currentMode === 'read' });
   if (formattedVisible) refreshPreview();
+  updateEditorWidth();
   if (currentMode === 'write') editor.focus();
   for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
     option.setAttribute('aria-checked', option.dataset.mode === currentMode ? 'true' : 'false');
@@ -579,6 +587,48 @@ function refreshPreview(): void {
   if (preview.hidden) return;
   const source = editor.text;
   preview.innerHTML = source === '' ? '<p class="preview-empty">Nothing to read yet.</p>' : renderMarkdown(source);
+}
+
+/**
+ * Lets a wide document use more of the window, then scales display math that still
+ * cannot fit. Horizontal scrolling is disabled in the preview, so anything left
+ * over must shrink rather than show a scrollbar.
+ */
+function updateEditorWidth(): void {
+  canvas.style.removeProperty('--editor-width');
+  if (preview.hidden) return;
+  const padding = horizontalPadding(preview);
+  let needed = DEFAULT_EDITOR_WIDTH;
+  for (const display of preview.querySelectorAll<HTMLElement>('.katex-display')) {
+    const formula = display.firstElementChild;
+    if (!(formula instanceof HTMLElement)) continue;
+    formula.style.zoom = '';
+    needed = Math.max(needed, formula.scrollWidth + padding);
+  }
+  if (needed > DEFAULT_EDITOR_WIDTH) {
+    canvas.style.setProperty('--editor-width', `${Math.ceil(Math.min(needed, canvas.clientWidth))}px`);
+  }
+  fitDisplayMath();
+}
+
+function horizontalPadding(element: HTMLElement): number {
+  const style = getComputedStyle(element);
+  return (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+}
+
+/** Display math cannot wrap, so scale it down until it fits the column. */
+function fitDisplayMath(): void {
+  for (const display of preview.querySelectorAll<HTMLElement>('.katex-display')) {
+    const formula = display.firstElementChild;
+    if (!(formula instanceof HTMLElement)) continue;
+    formula.style.zoom = '';
+    for (let step = 0; step < MAX_MATH_FIT_STEPS; step++) {
+      if (display.clientWidth === 0 || display.scrollWidth <= display.clientWidth + 1) break;
+      const scale = (display.clientWidth / display.scrollWidth) * 0.995;
+      const current = parseFloat(formula.style.zoom) || 1;
+      formula.style.zoom = String(current * scale);
+    }
+  }
 }
 
 function applyTheme(): void {
@@ -665,6 +715,12 @@ function refreshSettingsPopover(): void {
   }
   for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-view]')) {
     option.setAttribute('aria-checked', option.dataset.settingView === settings.defaultView ? 'true' : 'false');
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-reopen]')) {
+    option.setAttribute(
+      'aria-checked',
+      (option.dataset.settingReopen === 'on') === settings.reopenLastFile ? 'true' : 'false',
+    );
   }
   const installButton = byId<HTMLButtonElement>('install-app');
   const installStatus = byId('install-status');
@@ -836,6 +892,14 @@ function setupChrome(): void {
       refreshSettingsPopover();
     });
   }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-reopen]')) {
+    option.addEventListener('click', () => {
+      settings.reopenLastFile = option.dataset.settingReopen === 'on';
+      if (settings.reopenLastFile) saveReopenDismissed(localStorage, false);
+      saveSettings(localStorage, settings);
+      refreshSettingsPopover();
+    });
+  }
   byId('install-app').addEventListener('click', () => {
     installBanner.hidden = true;
     const resultPromise = installController.promptInstall();
@@ -901,13 +965,17 @@ function setupChrome(): void {
     if (!watcherActive && document.visibilityState === 'visible') void checkExternal();
   });
 
+  window.addEventListener('resize', () => updateEditorWidth());
+  void document.fonts.ready.then(() => updateEditorWidth());
+  document.fonts.addEventListener('loadingdone', () => updateEditorWidth());
+
   setupDragAndDrop();
 }
 
 async function restoreFileFromLastSession(): Promise<void> {
-  if (!supportsFileAccess || launchedFromFile) return;
+  if (!supportsFileAccess || launchedFromFile || !settings.reopenLastFile) return;
   const remembered = await recallFile();
-  if (!remembered || launchedFromFile) return;
+  if (!remembered || launchedFromFile || !settings.reopenLastFile) return;
   const { handle, name } = remembered;
   if (!isMarkdownName(handle.name)) {
     await forgetFile();
@@ -920,12 +988,17 @@ async function restoreFileFromLastSession(): Promise<void> {
     await openHandle(handle, name);
     return;
   }
-  notify(`“${name}” was open — the browser needs permission to reopen it`, {
-    label: 'Reopen',
-    run: async () => {
-      if (await ensureWritePermission(handle, true)) await openHandle(handle, name);
+  if (loadReopenDismissed(localStorage)) return;
+  notify(
+    `“${name}” was open — the browser needs permission to reopen it`,
+    {
+      label: 'Reopen',
+      run: async () => {
+        if (await ensureWritePermission(handle, true)) await openHandle(handle, name);
+      },
     },
-  });
+    { onDismiss: () => saveReopenDismissed(localStorage, true) },
+  );
 }
 
 applyTheme();

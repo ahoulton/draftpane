@@ -4,10 +4,12 @@ import {
   DraftStore,
   clearBrowserData,
   loadAppInstallState,
+  loadReopenDismissed,
   loadSettings,
   nextUntitledName,
   resolveModeForContent,
   saveAppInstallState,
+  saveReopenDismissed,
   saveSettings,
   storageBytes,
 } from '../src/storage';
@@ -123,8 +125,20 @@ describe('nextUntitledName', () => {
 describe('settings', () => {
   it('round-trips through storage', () => {
     const storage = freshStorage();
-    saveSettings(storage, { theme: 'dark', defaultMode: 'read', defaultView: 'raw' });
-    expect(loadSettings(storage)).toEqual({ theme: 'dark', defaultMode: 'read', defaultView: 'raw' });
+    saveSettings(storage, { theme: 'dark', defaultMode: 'read', defaultView: 'raw', reopenLastFile: false });
+    expect(loadSettings(storage)).toEqual({
+      theme: 'dark',
+      defaultMode: 'read',
+      defaultView: 'raw',
+      reopenLastFile: false,
+    });
+  });
+
+  it('defaults reopenLastFile to true', () => {
+    const storage = freshStorage();
+    expect(loadSettings(storage).reopenLastFile).toBe(true);
+    storage.setItem('draftpane:settings', JSON.stringify({ reopenLastFile: 'yes' }));
+    expect(loadSettings(storage).reopenLastFile).toBe(true);
   });
 
   it('falls back to defaults on invalid values, keeping valid ones', () => {
@@ -133,13 +147,23 @@ describe('settings', () => {
       'draftpane:settings',
       JSON.stringify({ theme: 'blue', defaultMode: 'split', defaultView: 'raw' }),
     );
-    expect(loadSettings(storage)).toEqual({ theme: 'system', defaultMode: 'auto', defaultView: 'raw' });
+    expect(loadSettings(storage)).toEqual({
+      theme: 'system',
+      defaultMode: 'auto',
+      defaultView: 'raw',
+      reopenLastFile: true,
+    });
   });
 
   it('migrates legacy view key without migrating legacy mode key', () => {
     const storage = freshStorage();
     storage.setItem('draftpane:settings', JSON.stringify({ theme: 'light', mode: 'write', view: 'raw' }));
-    expect(loadSettings(storage)).toEqual({ theme: 'light', defaultMode: 'auto', defaultView: 'raw' });
+    expect(loadSettings(storage)).toEqual({
+      theme: 'light',
+      defaultMode: 'auto',
+      defaultView: 'raw',
+      reopenLastFile: true,
+    });
   });
 });
 
@@ -176,6 +200,17 @@ describe('appInstallState', () => {
   });
 });
 
+describe('reopen prompt dismissal', () => {
+  it('round-trips the dismissed flag', () => {
+    const storage = freshStorage();
+    expect(loadReopenDismissed(storage)).toBe(false);
+    saveReopenDismissed(storage, true);
+    expect(loadReopenDismissed(storage)).toBe(true);
+    saveReopenDismissed(storage, false);
+    expect(loadReopenDismissed(storage)).toBe(false);
+  });
+});
+
 describe('clearBrowserData / storageBytes', () => {
   it('removes only draftpane keys', () => {
     const storage = freshStorage();
@@ -183,10 +218,12 @@ describe('clearBrowserData / storageBytes', () => {
     store.write(store.active.id, 'content');
     storage.setItem('other-app:data', 'keep');
     saveAppInstallState(storage, 'installed');
+    saveReopenDismissed(storage, true);
     clearBrowserData(storage);
     expect(storage.getItem('other-app:data')).toBe('keep');
     expect(storage.getItem('draftpane:drafts')).toBeNull();
     expect(storage.getItem('draftpane:app_install')).toBeNull();
+    expect(storage.getItem('draftpane:reopen_dismissed')).toBeNull();
     expect(storageBytes(storage)).toBe(0);
   });
 
