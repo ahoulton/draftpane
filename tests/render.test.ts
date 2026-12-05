@@ -10,6 +10,18 @@ describe('renderMarkdown', () => {
     expect(html).toContain('<code>code</code>');
   });
 
+  it('keeps single newlines as line breaks in paragraphs and list items', () => {
+    const paragraph = renderMarkdown('Line 1\nLine 2\nLine 3\nLine 4');
+    expect(paragraph).toMatch(/<p>Line 1<br>\s*Line 2<br>\s*Line 3<br>\s*Line 4<\/p>/);
+    const list = renderMarkdown('- Line 1\nLine 2\n- item\n  Line 3\n  Line 4');
+    expect(list).toMatch(/<li>Line 1<br>\s*Line 2<\/li>/);
+    expect(list).toMatch(/<li>item<br>\s*Line 3<br>\s*Line 4<\/li>/);
+  });
+
+  it('does not double explicit hard breaks', () => {
+    expect(renderMarkdown('Line 1  \nLine 2\\\nLine 3').match(/<br>/g)).toHaveLength(2);
+  });
+
   it('strips script tags from inline HTML', () => {
     const html = renderMarkdown('safe\n\n<script>alert(1)</script>');
     expect(html).not.toContain('<script');

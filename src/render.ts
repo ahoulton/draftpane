@@ -245,7 +245,9 @@ function renderKatexSlot(latex: string, displayMode: boolean, env: MathRenderEnv
   return displayMode ? `<div data-dp-math="${env.nonce}-${id}"></div>\n` : `<span data-dp-math="${env.nonce}-${id}"></span>`;
 }
 
-const markdown = new MarkdownIt({ html: true, linkify: true, typographer: true });
+// `breaks`: a single newline is a line break, as in the editor, rather than CommonMark's soft
+// break, which the browser collapses to a space and runs consecutive lines together.
+const markdown = new MarkdownIt({ html: true, linkify: true, typographer: true, breaks: true });
 markdown.use(deflist);
 markdown.block.ruler.before('deflist', 'deflist_term_boundary', deflistTermBoundary, {
   alt: ['paragraph', 'reference', 'blockquote'],

@@ -21,19 +21,29 @@ import {
   type View,
 } from './storage';
 import {
+  MAX_FOLDER_FILES,
+  chooseFileFallback,
+  createUntitledFile,
   downloadText,
   ensureWritePermission,
   forgetFile,
+  forgetFolder,
+  isDirectoryHandle,
   isFileHandle,
   isMarkdownName,
+  listMarkdownFiles,
   pickFileToOpen,
+  pickFolder,
   pickSaveTarget,
   recallFile,
+  recallFolder,
   rememberFile,
+  rememberFolder,
   setupLaunchQueue,
-  chooseFileFallback,
   supportsFileAccess,
+  supportsFolderAccess,
   writeText,
+  type FolderEntry,
 } from './files';
 import { createInstallController } from './pwa';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
@@ -53,6 +63,16 @@ interface FileDoc {
 }
 type Doc = DraftDoc | FileDoc;
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
+interface OpenFolder {
+  handle: FileSystemDirectoryHandle;
+  /** Null until the first listing finishes. */
+  files: FolderEntry[] | null;
+  truncated: boolean;
+  /** Path of the open disk file within the folder, when it lies inside it. */
+  currentPath: string | null;
+  /** Access lapsed since the last session; listing waits for the user to allow it again. */
+  needsPermission: boolean;
+}
 
 const DRAFT_AUTOSAVE_MS = 400;
 const DISK_AUTOSAVE_MS = 1000;
@@ -83,6 +103,8 @@ let watcherActive = false;
 let resolvingExternal = false;
 let clearingBrowser = false;
 let launchedFromFile = false;
+let folder: OpenFolder | null = null;
+let folderScan = 0;
 const saveDraftSoon = debounce(() => saveDraft(), DRAFT_AUTOSAVE_MS);
 const saveDiskSoon = debounce(() => {
   void saveDisk();
@@ -139,6 +161,7 @@ function afterLoad(): void {
   currentMode = resolveModeForContent(editor.text, settings.defaultMode);
   currentView = settings.defaultView;
   applyMode();
+  preview.scrollTop = 0;
   updateStats();
   setSaveState(doc.kind === 'file' ? (fileDirty() ? 'dirty' : 'saved') : 'saved');
   if (popover.matches(':popover-open')) refreshPopover();
@@ -401,6 +424,86 @@ async function closeFile(): Promise<void> {
   showDraft(store.active.id);
 }
 
+// ── Folders ───────────────────────────────────────────────────────────────────
+
+async function chooseFolder(): Promise<void> {
+  try {
+    const handle = await pickFolder();
+    if (handle) await openFolder(handle);
+  } catch (error) {
+    notify(`Could not open the folder: ${describeError(error)}`);
+  }
+}
+
+/** The listing lives in the file menu, so opening a folder shows the menu. */
+async function openFolder(handle: FileSystemDirectoryHandle): Promise<void> {
+  folder = { handle, files: null, truncated: false, currentPath: null, needsPermission: false };
+  await rememberFolder(handle);
+  if (popover.matches(':popover-open')) refreshPopover();
+  else popover.showPopover();
+}
+
+function closeFolder(): void {
+  folder = null;
+  void forgetFolder();
+  renderFolder();
+}
+
+/** Re-lists the folder; runs whenever the file menu refreshes so renames and outside edits show up. */
+async function scanFolder(): Promise<void> {
+  const target = folder;
+  if (!target || target.needsPermission) return;
+  const generation = ++folderScan;
+  const current = doc;
+  try {
+    const listing = await listMarkdownFiles(target.handle);
+    const path = current.kind === 'file' ? await target.handle.resolve(current.handle) : null;
+    if (generation !== folderScan || folder !== target) return;
+    target.files = listing.files;
+    target.truncated = listing.truncated;
+    target.currentPath = path?.join('/') ?? null;
+  } catch (error) {
+    if (generation !== folderScan || folder !== target) return;
+    if (isPermissionError(error)) {
+      target.needsPermission = true;
+    } else {
+      target.files ??= [];
+      notify(`Could not read “${target.handle.name}”: ${describeError(error)}`);
+    }
+  }
+  renderFolder();
+}
+
+async function allowFolderAccess(): Promise<void> {
+  const target = folder;
+  if (!target) return;
+  if (!(await ensureWritePermission(target.handle))) {
+    notify('Access to the folder was not granted');
+    return;
+  }
+  if (folder !== target) return;
+  target.needsPermission = false;
+  renderFolder();
+  await scanFolder();
+}
+
+async function newFolderFile(): Promise<void> {
+  const target = folder;
+  if (!target) return;
+  if (!(await ensureWritePermission(target.handle))) {
+    notify('Write access was not granted');
+    return;
+  }
+  let handle: FileSystemFileHandle;
+  try {
+    handle = await createUntitledFile(target.handle);
+  } catch (error) {
+    notify(`Could not create a file: ${describeError(error)}`);
+    return;
+  }
+  await openHandle(handle);
+}
+
 // ── Renaming ──────────────────────────────────────────────────────────────────
 
 async function renameTo(rawName: string): Promise<void> {
@@ -429,6 +532,7 @@ async function renameTo(rawName: string): Promise<void> {
     await rememberFile({ handle: doc.handle, name });
     showRenameHint('');
     setSaveState(saveState);
+    if (folder) void scanFolder();
   } catch {
     showRenameHint('Renaming on disk failed — nothing was changed');
   }
@@ -461,7 +565,7 @@ async function clearBrowser(): Promise<void> {
   const drafts = store.list().length;
   const confirmed = await confirmDialog({
     title: 'Clear DraftPane from this browser?',
-    body: `All ${drafts} browser draft${drafts === 1 ? '' : 's'}, the theme and view settings, and the remembered file link will be removed. Files on disk are never touched.`,
+    body: `All ${drafts} browser draft${drafts === 1 ? '' : 's'}, the theme and view settings, and the remembered file and folder links will be removed. Files on disk are never touched.`,
     confirmLabel: 'Clear from Browser',
     danger: true,
   });
@@ -472,6 +576,7 @@ async function clearBrowser(): Promise<void> {
   clearingBrowser = true;
   clearBrowserData(localStorage);
   await forgetFile();
+  await forgetFolder();
   location.reload();
 }
 
@@ -808,26 +913,11 @@ function refreshPopover(): void {
   changeLocationButton.textContent = doc.kind === 'file' ? 'Change Location…' : 'Save to Disk…';
   changeLocationButton.disabled = doc.kind === 'draft' && !isDraftDirty() && editor.text === '';
   byId('draft-list').replaceChildren(
-    ...store.list().map((draft) => {
-      const item = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'draft-item';
-      if (doc.kind === 'draft' && doc.id === draft.id) button.ariaCurrent = 'true';
-      const label = document.createElement('span');
-      label.className = 'draft-item-name';
-      label.textContent = draft.name;
-      const time = document.createElement('span');
-      time.className = 'muted';
-      time.textContent = timeAgo(draft.updatedAt);
-      button.append(label, time);
-      button.addEventListener('click', () => {
-        popover.hidePopover();
+    ...store.list().map((draft) =>
+      menuItem(draft.name, timeAgo(draft.updatedAt), doc.kind === 'draft' && doc.id === draft.id, () => {
         void switchDraft(draft.id);
-      });
-      item.append(button);
-      return item;
-    }),
+      }),
+    ),
   );
   const drafts = store.list();
   byId('storage-usage').textContent = `${drafts.length} draft${drafts.length === 1 ? '' : 's'} · ${formatBytes(
@@ -835,6 +925,58 @@ function refreshPopover(): void {
   )}`;
   byId('danger-zone').hidden = doc.kind !== 'draft';
   showRenameHint(popoverRenameHint());
+  renderFolder();
+  void scanFolder();
+}
+
+/** A row in the draft or folder list; choosing it closes the menu. */
+function menuItem(label: string, detail: string, current: boolean, choose: () => void): HTMLLIElement {
+  const item = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'draft-item';
+  if (current) button.ariaCurrent = 'true';
+  const name = document.createElement('span');
+  name.className = 'draft-item-name';
+  name.textContent = label;
+  const meta = document.createElement('span');
+  meta.className = 'muted';
+  meta.textContent = detail;
+  button.append(name, meta);
+  button.addEventListener('click', () => {
+    popover.hidePopover();
+    choose();
+  });
+  item.append(button);
+  return item;
+}
+
+function renderFolder(): void {
+  byId('folder-section').hidden = folder === null;
+  if (!folder) return;
+  const { files, needsPermission, currentPath } = folder;
+  byId('folder-name').textContent = folder.handle.name;
+  byId('new-folder-file').hidden = needsPermission;
+  byId('folder-allow').hidden = !needsPermission;
+  const hint = byId('folder-hint');
+  hint.textContent = folderHint(folder);
+  hint.hidden = hint.textContent === '';
+  byId('folder-list').replaceChildren(
+    ...(needsPermission ? [] : (files ?? [])).map((entry) => {
+      const slash = entry.path.lastIndexOf('/');
+      const current = doc.kind === 'file' && entry.path === currentPath;
+      return menuItem(entry.path.slice(slash + 1), entry.path.slice(0, Math.max(0, slash)), current, () => {
+        void openHandle(entry.handle);
+      });
+    }),
+  );
+}
+
+function folderHint({ files, needsPermission, truncated }: OpenFolder): string {
+  if (needsPermission) return 'The browser needs permission to show this folder again.';
+  if (files === null) return 'Reading folder…';
+  if (files.length === 0) return 'No Markdown files in this folder.';
+  return truncated ? `Showing the first ${MAX_FOLDER_FILES} Markdown files.` : '';
 }
 
 function popoverRenameHint(): string {
@@ -951,12 +1093,16 @@ function setupDragAndDrop(): void {
 }
 
 async function openDropped(file: File | null, handlePromise: Promise<FileSystemHandle | null>): Promise<void> {
+  const handle = await handlePromise.catch(() => null);
+  if (isDirectoryHandle(handle)) {
+    await openFolder(handle);
+    return;
+  }
   if (!file) return;
   if (!isMarkdownName(file.name)) {
     notify(`“${file.name}” isn’t a Markdown or text file`);
     return;
   }
-  const handle = await handlePromise.catch(() => null);
   if (isFileHandle(handle)) await openHandle(handle);
   else await importAsDraft(file);
 }
@@ -1002,6 +1148,22 @@ function setupChrome(): void {
     const pending = importFile();
     popover.hidePopover();
     void pending;
+  });
+  byId('open-folder').hidden = !supportsFolderAccess;
+  byId('drop-folder-hint').hidden = !supportsFolderAccess;
+  byId('open-folder').addEventListener('click', () => {
+    const pending = chooseFolder();
+    popover.hidePopover();
+    void pending;
+  });
+  byId('new-folder-file').addEventListener('click', () => {
+    const pending = newFolderFile();
+    popover.hidePopover();
+    void pending;
+  });
+  byId('close-folder').addEventListener('click', () => closeFolder());
+  byId('folder-allow').addEventListener('click', () => {
+    void allowFolderAccess();
   });
   byId('clear-browser').addEventListener('click', () => {
     popover.hidePopover();
@@ -1083,6 +1245,11 @@ function setupChrome(): void {
       } else if (key === 'e') {
         event.preventDefault();
         toggleMode();
+      } else if (key === 'a' && !(event.target instanceof HTMLInputElement) && !byId<HTMLDialogElement>('confirm-dialog').open) {
+        // Select the document only, never the surrounding chrome.
+        event.preventDefault();
+        if (preview.hidden) editor.selectAll();
+        else window.getSelection()?.selectAllChildren(preview);
       }
     },
     { capture: true },
@@ -1150,6 +1317,16 @@ async function restoreFileFromLastSession(): Promise<void> {
   );
 }
 
+async function restoreFolderFromLastSession(): Promise<void> {
+  if (!supportsFolderAccess) return;
+  const handle = await recallFolder();
+  if (!handle || folder) return;
+  const permitted = await ensureWritePermission(handle, false);
+  if (folder) return;
+  folder = { handle, files: null, truncated: false, currentPath: null, needsPermission: !permitted };
+  if (popover.matches(':popover-open')) refreshPopover();
+}
+
 applyTheme();
 setupChrome();
 installController.register();
@@ -1160,3 +1337,4 @@ setupLaunchQueue(async (handle) => {
   await openHandle(handle);
 });
 void restoreFileFromLastSession();
+void restoreFolderFromLastSession();

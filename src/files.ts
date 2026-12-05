@@ -1,7 +1,10 @@
 // File System Access helpers. Everything except download/fallback picking is Chromium-only;
-// callers branch on `supportsFileAccess`.
+// callers branch on `supportsFileAccess` / `supportsFolderAccess`.
+
+import { nextUntitledName } from './storage';
 
 export const supportsFileAccess = 'showOpenFilePicker' in window && 'showSaveFilePicker' in window;
+export const supportsFolderAccess = supportsFileAccess && 'showDirectoryPicker' in window;
 export const ACCEPT = '.md,.markdown,.txt';
 
 const PICKER_TYPES: FilePickerAcceptType[] = [
@@ -15,6 +18,10 @@ export function isMarkdownName(name: string): boolean {
 
 export function isFileHandle(handle: FileSystemHandle | null | undefined): handle is FileSystemFileHandle {
   return handle?.kind === 'file';
+}
+
+export function isDirectoryHandle(handle: FileSystemHandle | null | undefined): handle is FileSystemDirectoryHandle {
+  return handle?.kind === 'directory';
 }
 
 export function setupLaunchQueue(onLaunchFile: (handle: FileSystemFileHandle) => void | Promise<void>): boolean {
@@ -49,6 +56,67 @@ export async function pickSaveTarget(suggestedName: string): Promise<FileSystemF
     if (isAbort(error)) return null;
     throw error;
   }
+}
+
+/** Resolves null when the user cancels the picker. */
+export async function pickFolder(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    return await window.showDirectoryPicker!({ id: PICKER_ID, mode: 'readwrite' });
+  } catch (error) {
+    if (isAbort(error)) return null;
+    throw error;
+  }
+}
+
+export interface FolderEntry {
+  /** `/`-separated path relative to the folder. */
+  path: string;
+  handle: FileSystemFileHandle;
+}
+
+export interface FolderListing {
+  files: FolderEntry[];
+  /** More Markdown files exist than `limit` allowed. */
+  truncated: boolean;
+}
+
+export const MAX_FOLDER_FILES = 500;
+
+/**
+ * Markdown files in `folder` and its subfolders, sorted by path. Hidden entries and
+ * `node_modules` are skipped; the walk is breadth-first so a truncated listing keeps the
+ * shallowest files. Rejects with `NotAllowedError` when read access has lapsed.
+ */
+export async function listMarkdownFiles(folder: FileSystemDirectoryHandle, limit = MAX_FOLDER_FILES): Promise<FolderListing> {
+  const files: FolderEntry[] = [];
+  const queue: { prefix: string; dir: FileSystemDirectoryHandle }[] = [{ prefix: '', dir: folder }];
+  let truncated = false;
+  walk: for (let i = 0; i < queue.length; i++) {
+    const { prefix, dir } = queue[i]!;
+    for await (const entry of dir.values()) {
+      if (entry.name.startsWith('.')) continue;
+      const path = prefix + entry.name;
+      if (isDirectoryHandle(entry)) {
+        if (entry.name !== 'node_modules') queue.push({ prefix: `${path}/`, dir: entry });
+      } else if (isMarkdownName(entry.name)) {
+        if (files.length === limit) {
+          truncated = true;
+          break walk;
+        }
+        files.push({ path, handle: entry });
+      }
+    }
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+  return { files, truncated };
+}
+
+/** Creates the first free `untitled*.md` at the top of `folder`. Needs write access. */
+export async function createUntitledFile(folder: FileSystemDirectoryHandle): Promise<FileSystemFileHandle> {
+  const taken: string[] = [];
+  // Lower-cased: on case-insensitive disks `Untitled.md` already occupies `untitled.md`.
+  for await (const name of folder.keys()) taken.push(name.toLowerCase());
+  return folder.getFileHandle(nextUntitledName(taken), { create: true });
 }
 
 /**
@@ -159,6 +227,7 @@ export interface RememberedFile {
 const DB_NAME = 'draftpane';
 const DB_STORE = 'handles';
 const ACTIVE_FILE_KEY = 'active-file';
+const ACTIVE_FOLDER_KEY = 'active-folder';
 
 function withStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const { promise, resolve, reject } = Promise.withResolvers<T>();
@@ -167,11 +236,17 @@ function withStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => 
   open.onerror = () => reject(open.error);
   open.onsuccess = () => {
     const db = open.result;
-    const transaction = db.transaction(DB_STORE, mode);
-    const request = run(transaction.objectStore(DB_STORE));
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    transaction.oncomplete = () => db.close();
+    try {
+      const transaction = db.transaction(DB_STORE, mode);
+      const request = run(transaction.objectStore(DB_STORE));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      transaction.oncomplete = () => db.close();
+    } catch (error) {
+      // e.g. DataCloneError where handles are not structured-cloneable; without this the promise never settles.
+      db.close();
+      reject(error);
+    }
   };
   return promise;
 }
@@ -189,4 +264,19 @@ export async function recallFile(): Promise<RememberedFile | null> {
     () => undefined,
   );
   return stored && isFileHandle(stored.handle) ? stored : null;
+}
+
+export async function rememberFolder(handle: FileSystemDirectoryHandle): Promise<void> {
+  await withStore('readwrite', (store) => store.put(handle, ACTIVE_FOLDER_KEY)).catch(() => undefined);
+}
+
+export async function forgetFolder(): Promise<void> {
+  await withStore('readwrite', (store) => store.delete(ACTIVE_FOLDER_KEY)).catch(() => undefined);
+}
+
+export async function recallFolder(): Promise<FileSystemDirectoryHandle | null> {
+  const stored = await withStore<FileSystemHandle | undefined>('readonly', (store) => store.get(ACTIVE_FOLDER_KEY)).catch(
+    () => undefined,
+  );
+  return isDirectoryHandle(stored) ? stored : null;
 }
