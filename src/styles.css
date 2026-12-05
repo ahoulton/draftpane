@@ -770,6 +770,41 @@ body {
   gap: 2px;
 }
 
+/* Folder listing: folder headings and files indented by their depth in the tree. A step of
+   20px lines a folder's files up with its heading text (icon 14px + gap 6px). */
+.folder-tree > li {
+  padding-left: calc(var(--depth, 0) * 20px);
+}
+
+.folder-dir {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 7px;
+  padding-bottom: 3px;
+  margin-left: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.folder-dir-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-dir svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+
 .folder-allow {
   margin-top: 8px;
 }

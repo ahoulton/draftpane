@@ -9,7 +9,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
 - **Document Model**: Modeled as a tagged union `type Doc = DraftDoc | FileDoc` (`src/main.ts`):
   - `DraftDoc` (`kind: 'draft'`): Multi-draft scratchpad stored in `localStorage` by ID (`draftpane:body:<id>`, compressed via `encodeDraft()` in `src/draft-codec.ts`) and indexed by `draftpane:drafts`.
   - `FileDoc` (`kind: 'file'`): Direct disk file bound to a `FileSystemFileHandle`. Tracks `savedText` and `lastModified` for dirty checking. Content never touches `localStorage`.
-- **Folders**: An opened folder (`folder: OpenFolder | null` in `src/main.ts`) is a listing in the file popover, not a document. `listMarkdownFiles()` (`src/files.ts`) walks it breadth-first (skipping hidden entries and `node_modules`, capped at `MAX_FOLDER_FILES`) and is re-run each time the popover refreshes; choosing an entry opens it as a `FileDoc` via `openHandle()`.
+- **Folders**: An opened folder (`folder: OpenFolder | null` in `src/main.ts`) is a listing in the file popover, not a document. `listMarkdownFiles()` (`src/files.ts`) walks it breadth-first (skipping hidden entries and `node_modules`, capped at `MAX_FOLDER_FILES`) and returns files in tree order (a folder's own files, then each subfolder); `renderFolder()` turns that into folder headings with files indented by depth. The listing is re-run each time the popover refreshes; choosing an entry opens it as a `FileDoc` via `openHandle()`.
 - **Editing & Autosave Pipeline**:
   - User typing triggers CodeMirror `EditorView.updateListener`, firing `onDocChange()` (`src/main.ts`).
   - **Browser Drafts**: Debounced autosave (400 ms, `DRAFT_AUTOSAVE_MS`) persists text via `DraftStore.write()` (`src/storage.ts`).
