@@ -18,7 +18,8 @@ const OFFSET = 0x20;
 const CHUNK = 8192;
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+// `ignoreBOM`: a leading U+FEFF is draft content, not a signature to strip.
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** Encodes a draft for localStorage; never longer than the text plus the one-character tag. */
 export function encodeDraft(text: string): string {

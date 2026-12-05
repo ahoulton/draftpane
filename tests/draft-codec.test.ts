@@ -56,6 +56,12 @@ describe('draft codec', () => {
     expect(decodeDraft(encodeDraft(text))).toBe(text);
   });
 
+  it('keeps a leading byte order mark', () => {
+    const text = `\uFEFF# Title\n${'body line\n'.repeat(50)}`;
+    expect(encodeDraft(text)[0]).not.toBe('r');
+    expect(decodeDraft(encodeDraft(text))).toBe(text);
+  });
+
   it('rejects values it did not produce', () => {
     expect(() => decodeDraft('')).toThrow();
     expect(() => decodeDraft('plain legacy text')).toThrow();
