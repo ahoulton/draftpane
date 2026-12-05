@@ -20,7 +20,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - Two modes: **Write** (default) and **Read** (`src/main.ts`).
   - Two views: **Formatted** (hybrid live-preview or rendered HTML) and **Raw** (monospaced plain Markdown).
   - **Write Mode**: CodeMirror manages editing with hybrid inline styling via `@lezer/highlight` tags (`src/editor.ts`). In Raw view, hybrid styling is swapped via a CodeMirror `Compartment`.
-  - **Read Mode**: CodeMirror host (`#editor`) is hidden; `#preview` is displayed. `renderMarkdown()` (`src/render.ts`) parses with `markdown-it`, converts GFM task lists to disabled checkboxes, sanitizes via `DOMPurify`, and adds `rel="noopener noreferrer"` to external links.
+  - **Read Mode**: CodeMirror host (`#editor`) is hidden; `#preview` is displayed. `renderMarkdown()` (`src/render.ts`) parses with `markdown-it` (`breaks: true`, so single newlines render as `<br>` instead of collapsing into spaces), converts GFM task lists to disabled checkboxes, sanitizes via `DOMPurify`, and adds `rel="noopener noreferrer"` to external links.
 - **External File Synchronization**:
   - Observes external edits on disk files via `FileSystemObserver` (with fallback to `file.lastModified` on `window` `focus` and `visibilitychange`).
   - If external modifications occur and editor is clean: reloads silently without losing cursor position.
