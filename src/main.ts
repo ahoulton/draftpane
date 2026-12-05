@@ -45,6 +45,7 @@ import {
   writeText,
   type FolderEntry,
 } from './files';
+import { ancestorFolders, folderRows, type FolderRow } from './folder-tree';
 import { createInstallController } from './pwa';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
 
@@ -70,6 +71,8 @@ interface OpenFolder {
   truncated: boolean;
   /** Path of the open disk file within the folder, when it lies inside it. */
   currentPath: string | null;
+  /** Paths of expanded subfolders; folders start collapsed except around the open file. */
+  expanded: Set<string>;
   /** Access lapsed since the last session; listing waits for the user to allow it again. */
   needsPermission: boolean;
 }
@@ -437,7 +440,7 @@ async function chooseFolder(): Promise<void> {
 
 /** The listing lives in the file menu, so opening a folder shows the menu. */
 async function openFolder(handle: FileSystemDirectoryHandle): Promise<void> {
-  folder = { handle, files: null, truncated: false, currentPath: null, needsPermission: false };
+  folder = { handle, files: null, truncated: false, currentPath: null, expanded: new Set(), needsPermission: false };
   await rememberFolder(handle);
   if (popover.matches(':popover-open')) refreshPopover();
   else popover.showPopover();
@@ -461,7 +464,12 @@ async function scanFolder(): Promise<void> {
     if (generation !== folderScan || folder !== target) return;
     target.files = listing.files;
     target.truncated = listing.truncated;
-    target.currentPath = path?.join('/') ?? null;
+    const currentPath = path?.join('/') ?? null;
+    // Reveal a newly opened file; folders the user collapsed around it later stay collapsed.
+    if (currentPath !== null && currentPath !== target.currentPath) {
+      for (const ancestor of ancestorFolders(currentPath)) target.expanded.add(ancestor);
+    }
+    target.currentPath = currentPath;
   } catch (error) {
     if (generation !== folderScan || folder !== target) return;
     if (isPermissionError(error)) {
@@ -961,39 +969,50 @@ function renderFolder(): void {
   const hint = byId('folder-hint');
   hint.textContent = folderHint(folder);
   hint.hidden = hint.textContent === '';
-  const rows: HTMLLIElement[] = [];
-  // Files arrive in tree order, so a heading is due whenever a path enters a folder the previous one was not in.
-  let openFolders: string[] = [];
-  for (const entry of needsPermission ? [] : (files ?? [])) {
-    const folders = entry.path.split('/');
-    const name = folders.pop()!;
-    let shared = 0;
-    while (shared < folders.length && folders[shared] === openFolders[shared]) shared++;
-    for (let depth = shared; depth < folders.length; depth++) rows.push(folderHeading(folders[depth]!, depth));
-    openFolders = folders;
-    const current = doc.kind === 'file' && entry.path === currentPath;
-    const row = menuItem(name, '', current, () => {
-      void openHandle(entry.handle);
-    });
-    row.style.setProperty('--depth', String(folders.length));
-    rows.push(row);
-  }
-  byId('folder-list').replaceChildren(...rows);
+  const rows = needsPermission ? [] : folderRows(files ?? [], folder.expanded);
+  byId('folder-list').replaceChildren(
+    ...rows.map((row) => {
+      if (row.kind === 'folder') return folderHeading(row);
+      const current = doc.kind === 'file' && row.entry.path === currentPath;
+      const item = menuItem(row.name, '', current, () => {
+        void openHandle(row.entry.handle);
+      });
+      item.style.setProperty('--depth', String(row.depth));
+      return item;
+    }),
+  );
 }
 
+const CHEVRON_ICON = '<svg class="folder-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>';
 const FOLDER_ICON =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>';
+  '<svg class="folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>';
 
-function folderHeading(name: string, depth: number): HTMLLIElement {
+function folderHeading(row: FolderRow): HTMLLIElement {
   const item = document.createElement('li');
-  item.className = 'folder-dir';
-  item.style.setProperty('--depth', String(depth));
-  item.innerHTML = FOLDER_ICON;
+  item.style.setProperty('--depth', String(row.depth));
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'folder-dir';
+  button.ariaExpanded = String(row.expanded);
+  button.dataset.folderPath = row.path;
+  button.innerHTML = CHEVRON_ICON + FOLDER_ICON;
   const label = document.createElement('span');
   label.className = 'folder-dir-name';
-  label.textContent = name;
-  item.append(label);
+  label.textContent = row.name;
+  button.append(label);
+  button.addEventListener('click', () => toggleFolder(row.path));
+  item.append(button);
   return item;
+}
+
+function toggleFolder(path: string): void {
+  if (!folder) return;
+  if (!folder.expanded.delete(path)) folder.expanded.add(path);
+  renderFolder();
+  // Re-rendering replaced the heading; keep keyboard focus on it.
+  for (const button of byId('folder-list').querySelectorAll<HTMLButtonElement>('.folder-dir')) {
+    if (button.dataset.folderPath === path) button.focus();
+  }
 }
 
 function folderHint({ files, needsPermission, truncated }: OpenFolder): string {
@@ -1347,7 +1366,7 @@ async function restoreFolderFromLastSession(): Promise<void> {
   if (!handle || folder) return;
   const permitted = await ensureWritePermission(handle, false);
   if (folder) return;
-  folder = { handle, files: null, truncated: false, currentPath: null, needsPermission: !permitted };
+  folder = { handle, files: null, truncated: false, currentPath: null, expanded: new Set(), needsPermission: !permitted };
   if (popover.matches(':popover-open')) refreshPopover();
 }
 

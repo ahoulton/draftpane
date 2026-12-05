@@ -234,16 +234,16 @@ describe('listMarkdownFiles', () => {
     });
     const { files, truncated } = await listMarkdownFiles(folder);
     expect(files.map((f) => f.path)).toEqual([
-      'b.md',
-      'chapter 2/start.txt',
       'chapter 2/deep/A.md',
+      'chapter 2/start.txt',
       'chapter 10/end.markdown',
+      'b.md',
     ]);
-    expect(files[0]!.handle.name).toBe('b.md');
+    expect(files.at(-1)!.handle.name).toBe('b.md');
     expect(truncated).toBe(false);
   });
 
-  it("keeps each folder's files together, ahead of its subfolders", async () => {
+  it("lists each folder's subfolders before its files, keeping every folder together", async () => {
     const folder = fakeFolder('notes', {
       'z.md': '',
       a: { 'z.md': '', b: { 'x.md': '' }, 'a.md': '' },
@@ -253,14 +253,14 @@ describe('listMarkdownFiles', () => {
     });
     const { files } = await listMarkdownFiles(folder);
     expect(files.map((f) => f.path)).toEqual([
-      'z.md',
+      'a/b/x.md',
       'a/a.md',
       'a/z.md',
-      'a/b/x.md',
       'a-b/y.md',
       'Notes/n.md',
       'notes/m.md',
       'notes/o.md',
+      'z.md',
     ]);
   });
 

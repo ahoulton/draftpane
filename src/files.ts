@@ -1,6 +1,7 @@
 // File System Access helpers. Everything except download/fallback picking is Chromium-only;
 // callers branch on `supportsFileAccess` / `supportsFolderAccess`.
 
+import { compareTreePaths } from './folder-tree';
 import { nextUntitledName } from './storage';
 
 export const supportsFileAccess = 'showOpenFilePicker' in window && 'showSaveFilePicker' in window;
@@ -81,25 +82,6 @@ export interface FolderListing {
 }
 
 export const MAX_FOLDER_FILES = 500;
-
-const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-
-/** Tree order for `/`-separated paths: a folder's own files first, then each subfolder's contents. */
-function compareTreePaths(a: string, b: string): number {
-  const aParts = a.split('/');
-  const bParts = b.split('/');
-  for (let i = 0; ; i++) {
-    const aPart = aParts[i]!;
-    const bPart = bParts[i]!;
-    const aIsFile = i === aParts.length - 1;
-    const bIsFile = i === bParts.length - 1;
-    if (aIsFile !== bIsFile) return aIsFile ? -1 : 1;
-    // Names equal to the collator (e.g. `Notes` / `notes` on case-sensitive disks) still need a
-    // strict order, or one folder's files would interleave with the other's.
-    const order = nameOrder.compare(aPart, bPart) || (aPart < bPart ? -1 : aPart > bPart ? 1 : 0);
-    if (order !== 0 || aIsFile) return order;
-  }
-}
 
 /**
  * Markdown files in `folder` and its subfolders, in `compareTreePaths` order. Hidden entries
