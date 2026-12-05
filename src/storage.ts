@@ -1,3 +1,5 @@
+import { decodeDraft, encodeDraft } from './draft-codec';
+
 export interface DraftMeta {
   readonly id: string;
   name: string;
@@ -29,7 +31,10 @@ const INDEX_KEY = `${STORAGE_PREFIX}drafts`;
 const SETTINGS_KEY = `${STORAGE_PREFIX}settings`;
 const APP_INSTALL_KEY = `${STORAGE_PREFIX}app_install`;
 const REOPEN_DISMISSED_KEY = `${STORAGE_PREFIX}reopen_dismissed`;
-const contentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
+/** Encoded draft body (see `draft-codec.ts`). */
+const contentKey = (id: string) => `${STORAGE_PREFIX}body:${id}`;
+/** Plain-text draft body written before v0.4.3; migrated to `contentKey` on load. */
+const legacyContentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
 
 export const DEFAULT_DRAFT_NAME = 'untitled.md';
 
@@ -44,14 +49,15 @@ export function nextUntitledName(taken: Iterable<string>): string {
 
 /**
  * Browser drafts in localStorage: one small index plus one key per draft body, so
- * autosave rewrites only the draft being edited. Invariant: at least one draft exists
- * and `activeId` points at one of them.
+ * autosave rewrites only the draft being edited. Bodies are stored compressed via
+ * `encodeDraft`. Invariant: at least one draft exists and `activeId` points at one of them.
  */
 export class DraftStore {
   private index: DraftIndex;
 
   constructor(private readonly storage: Storage) {
     this.index = this.readIndex() ?? { activeId: '', drafts: [] };
+    this.migrateLegacyBodies();
     if (!this.find(this.index.activeId)) {
       const latest = this.list()[0];
       if (latest) {
@@ -73,13 +79,21 @@ export class DraftStore {
   }
 
   read(id: string): string {
-    return this.storage.getItem(contentKey(id)) ?? '';
+    const stored = this.storage.getItem(contentKey(id));
+    if (stored === null) return this.storage.getItem(legacyContentKey(id)) ?? '';
+    try {
+      return decodeDraft(stored);
+    } catch {
+      // Unreadable bodies read as empty, like missing ones.
+      return '';
+    }
   }
 
   /** Throws if the browser quota is exceeded. */
   write(id: string, text: string): void {
     const draft = this.require(id);
-    this.storage.setItem(contentKey(id), text);
+    this.storage.setItem(contentKey(id), encodeDraft(text));
+    this.storage.removeItem(legacyContentKey(id));
     draft.updatedAt = Date.now();
     this.persist();
   }
@@ -87,7 +101,7 @@ export class DraftStore {
   /** Creates a draft and makes it active. Throws if the browser quota is exceeded. */
   create(name = nextUntitledName(this.index.drafts.map((d) => d.name)), text = ''): DraftMeta {
     const draft: DraftMeta = { id: crypto.randomUUID(), name, updatedAt: Date.now() };
-    this.storage.setItem(contentKey(draft.id), text);
+    this.storage.setItem(contentKey(draft.id), encodeDraft(text));
     this.index.drafts.push(draft);
     this.index.activeId = draft.id;
     this.persist();
@@ -108,6 +122,7 @@ export class DraftStore {
   /** Removes a draft; if it was active, the most recent remaining (or a fresh) draft becomes active. */
   remove(id: string): DraftMeta {
     this.storage.removeItem(contentKey(id));
+    this.storage.removeItem(legacyContentKey(id));
     this.index.drafts = this.index.drafts.filter((d) => d.id !== id);
     if (this.index.activeId === id) {
       const next = this.list()[0];
@@ -130,6 +145,20 @@ export class DraftStore {
 
   private persist(): void {
     this.storage.setItem(INDEX_KEY, JSON.stringify(this.index));
+  }
+
+  /** Re-encodes plain-text bodies from older versions; a body that does not fit stays readable as-is. */
+  private migrateLegacyBodies(): void {
+    for (const { id } of this.index.drafts) {
+      const legacy = this.storage.getItem(legacyContentKey(id));
+      if (legacy === null) continue;
+      try {
+        this.storage.setItem(contentKey(id), encodeDraft(legacy));
+        this.storage.removeItem(legacyContentKey(id));
+      } catch {
+        // Quota exceeded: `read` falls back to the legacy key until the next successful write.
+      }
+    }
   }
 
   private readIndex(): DraftIndex | null {

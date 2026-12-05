@@ -6,10 +6,11 @@ Live at [draftpane.houlton.dev](https://draftpane.houlton.dev).
 
 ## Features
 
-- **Browser drafts** — a scratchpad that autosaves to `localStorage` (debounced 400 ms, plus <kbd>Ctrl/Cmd+S</kbd>). Multiple drafts with a switcher in the File Details popover.
+- **Browser drafts** — a scratchpad that autosaves to `localStorage` (debounced 400 ms, plus <kbd>Ctrl/Cmd+S</kbd>), compressed so more writing fits in the browser's storage quota. Multiple drafts with a switcher in the File Details popover.
 - **Disk files** — open `.md` files with the File System Access API, edit, and save straight back to disk (debounced 1000 ms). Content never touches `localStorage`. Reopens the last file on return (switchable in Settings, with a dismissible permission prompt); watches for external changes.
+- **Folders** — open (or drop) a whole folder to browse and switch between its Markdown files from the File menu, and create new files in it. The folder is remembered across sessions (Chromium browsers).
 - **Write mode** — CodeMirror 6 with a hybrid live preview: Markdown syntax in your writing face, rendered-formatted emphasis for the rest.
-- **Read mode** — full formatted preview (<kbd>Ctrl/Cmd+E</kbd> toggles) with responsive typography, plus a **Raw File** switch to see the plain Markdown source instead.
+- **Read mode** — full formatted preview (<kbd>Ctrl/Cmd+E</kbd> toggles) with responsive typography, plus a **Raw File** switch to see the plain Markdown source instead. In every mode <kbd>Ctrl/Cmd+A</kbd> selects just the document text, never the surrounding app chrome.
 - **LaTeX & variable definitions** — inline (`$...$`) and display (`$$...$$`) LaTeX math rendered locally via KaTeX (including document-scoped `\newcommand`/`\def` macros), plus concise definition lists (`Term` / `: definition`).
 - **File menu** — open the popover from the down arrow beside the save status: rename, save to disk / change location, link status, browser drafts with inline storage management, import/export, and delete draft.
 - **Stats** — live word count and reading time in the footer.
@@ -53,10 +54,10 @@ All `localStorage` keys are namespaced `draftpane:*`:
 | Key | Contents |
 | --- | --- |
 | `draftpane:drafts` | Index: `{"activeId", "drafts":[{"id","name","updatedAt"}]}` |
-| `draftpane:draft:<id>` | One draft's text body |
+| `draftpane:body:<id>` | One draft's body: raw-deflated and packed 15 bits per UTF-16 character (plain text when that is shorter); plain-text `draftpane:draft:<id>` keys from older versions are migrated on load |
 | `draftpane:settings` | `{"theme","defaultMode","defaultView","reopenLastFile"}` |
 | `draftpane:app_install` | `"installed"` or `"denied_by_user"` |
 | `draftpane:reopen_dismissed` | `"1"` when the launch reopen prompt was dismissed |
-| IDB `draftpane` store | Remembered disk-file handle for session restore |
+| IDB `draftpane` store | Remembered disk-file and folder handles for session restore |
 
-"Clear from Browser" removes every `draftpane:*` key and the IDB entry.
+"Clear from Browser" removes every `draftpane:*` key and the IDB entries.

@@ -748,6 +748,30 @@ body {
 
 .file-actions-row .btn {
   flex: 1;
+  white-space: nowrap;
+}
+
+.folder-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Folder names keep their real case. */
+#folder-name {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.folder-actions {
+  flex: none;
+  gap: 2px;
+}
+
+.folder-allow {
+  margin-top: 8px;
 }
 
 .storage-row {
@@ -815,8 +839,12 @@ body {
 }
 
 .draft-item .muted {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 50%;
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dialog {

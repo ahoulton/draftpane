@@ -7,8 +7,9 @@ Minimalist, zero-backend, client-side Markdown viewer and editor (`draftpane`). 
 Zero-framework vanilla TypeScript application built around CodeMirror 6 and `markdown-it`. Orchestrated by `src/main.ts`.
 
 - **Document Model**: Modeled as a tagged union `type Doc = DraftDoc | FileDoc` (`src/main.ts`):
-  - `DraftDoc` (`kind: 'draft'`): Multi-draft scratchpad stored in `localStorage` by ID (`draftpane:draft:<id>`) and indexed by `draftpane:drafts`.
+  - `DraftDoc` (`kind: 'draft'`): Multi-draft scratchpad stored in `localStorage` by ID (`draftpane:body:<id>`, compressed via `encodeDraft()` in `src/draft-codec.ts`) and indexed by `draftpane:drafts`.
   - `FileDoc` (`kind: 'file'`): Direct disk file bound to a `FileSystemFileHandle`. Tracks `savedText` and `lastModified` for dirty checking. Content never touches `localStorage`.
+- **Folders**: An opened folder (`folder: OpenFolder | null` in `src/main.ts`) is a listing in the file popover, not a document. `listMarkdownFiles()` (`src/files.ts`) walks it breadth-first (skipping hidden entries and `node_modules`, capped at `MAX_FOLDER_FILES`) and is re-run each time the popover refreshes; choosing an entry opens it as a `FileDoc` via `openHandle()`.
 - **Editing & Autosave Pipeline**:
   - User typing triggers CodeMirror `EditorView.updateListener`, firing `onDocChange()` (`src/main.ts`).
   - **Browser Drafts**: Debounced autosave (400 ms, `DRAFT_AUTOSAVE_MS`) persists text via `DraftStore.write()` (`src/storage.ts`).
@@ -30,8 +31,9 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `src/main.ts`: Application orchestrator, document lifecycle, state machine, and UI event binding.
   - `src/editor.ts`: CodeMirror 6 setup, keymaps (`addKeymap: false` on markdown to prevent auto-continuing lists), and compartment reconfiguration.
   - `src/render.ts`: Markdown parsing (`markdown-it`), task list transform, and `DOMPurify` HTML sanitization.
-  - `src/storage.ts`: `DraftStore` (localStorage CRUD, index corruption recovery, quota tracking), settings serializer.
-  - `src/files.ts`: File System Access API wrappers, permission handling, fallback file picker/downloader, and IndexedDB session handle persistence.
+  - `src/storage.ts`: `DraftStore` (localStorage CRUD, index corruption recovery, legacy plain-text body migration, quota tracking), settings serializer.
+  - `src/draft-codec.ts`: Draft body encoding (`encodeDraft` / `decodeDraft`): raw deflate (`fflate`, synchronous so unload flushes still work) packed 15 bits per UTF-16 code unit, falling back to raw text when that is not shorter.
+  - `src/files.ts`: File System Access API wrappers, permission handling, folder listing, fallback file picker/downloader, and IndexedDB session handle persistence.
   - `src/ui.ts`: DOM query helper (`byId`), `<dialog>` modal wrapper (`confirmDialog`), toasts (`notify`), time/byte formatters.
   - `src/stats.ts`: Text metrics (`countWords`, `readingMinutes`).
   - `src/debounce.ts`: Debounce scheduler interface (`schedule`, `flush`, `cancel`).
@@ -39,7 +41,9 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `src/styles.css`: CSS styling, theme definitions (`light` / `dark`), CSS variables, CodeMirror overrides.
 - `tests/`: Automated unit test suites run with Vitest.
   - `tests/render.test.ts`: Markdown parsing, task lists, and HTML/XSS sanitization rules (runs in `jsdom`).
-  - `tests/storage.test.ts`: `DraftStore` operations, recovery from corrupt JSON, untitled naming, settings validation.
+  - `tests/storage.test.ts`: `DraftStore` operations, compressed bodies and legacy migration, recovery from corrupt JSON, untitled naming, settings validation.
+  - `tests/draft-codec.test.ts`: Draft encoding round-trips (length parity, emoji, lone surrogates) and storage-safe output.
+  - `tests/files.test.ts`: Picker options, `<input type="file">` fallback, launch queue, folder listing, and untitled file creation.
   - `tests/stats.test.ts`: Word counting edge cases (links, HTML tags, hyphens) and reading time heuristics.
 - `public/`: Static web assets (favicons, SVG icon, apple-touch-icon).
 
@@ -74,8 +78,8 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `localStorage` key schema:
     - `draftpane:settings`: JSON UI settings (`theme`, `mode`, `view`).
     - `draftpane:drafts`: JSON index (`{ activeId: string, drafts: DraftMeta[] }`).
-    - `draftpane:draft:<id>`: Raw text string of individual drafts.
-  - IndexedDB schema: `draftpane` database, `handles` object store, key `active-file` holding `{ handle, name }`.
+    - `draftpane:body:<id>`: Encoded body of an individual draft (`src/draft-codec.ts`). Pre-0.4.3 plain-text `draftpane:draft:<id>` bodies are migrated on load.
+  - IndexedDB schema: `draftpane` database, `handles` object store, key `active-file` holding `{ handle, name }` and key `active-folder` holding the open folder's `FileSystemDirectoryHandle`.
 - **Dependency Injection**:
   - `DraftStore` accepts a `Storage` interface in its constructor (`new DraftStore(storage)`). Production passes `localStorage`; tests inject an in-memory `Map`-backed `Storage` stub (`freshStorage()`), allowing fast, isolated testing without mocking globals.
 - **Async & Concurrency Patterns**:
@@ -122,7 +126,8 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
 - **Scope & Coverage**:
   - **Covered by Tests**: Pure logic, persistence, parsing, and security:
     - Markdown rendering, GFM task lists, link formatting, and XSS sanitization (`tests/render.test.ts`).
-    - Storage CRUD, corruption recovery, recency ordering, untitled draft collision, settings validation (`tests/storage.test.ts`).
+    - Storage CRUD, compressed bodies, legacy migration, corruption recovery, recency ordering, untitled draft collision, settings validation (`tests/storage.test.ts`, `tests/draft-codec.test.ts`).
+    - Folder listing order, filtering and truncation (`tests/files.test.ts`).
     - Word count calculations and reading time estimates (`tests/stats.test.ts`).
   - **Not Covered by Automated Tests (Manual / Browser QA)**:
     - CodeMirror UI editor interactions, keybindings, and DOM layout.

@@ -19,6 +19,11 @@ interface SaveFilePickerOptions extends FilePickerOptions {
   suggestedName?: string;
 }
 
+interface DirectoryPickerOptions {
+  id?: string;
+  mode?: 'read' | 'readwrite';
+}
+
 interface FileSystemHandlePermissionDescriptor {
   mode?: 'read' | 'readwrite';
 }
@@ -27,6 +32,11 @@ interface FileSystemHandle {
   queryPermission?(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
   requestPermission?(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
   move?(newName: string): Promise<void>;
+}
+
+interface FileSystemDirectoryHandle {
+  keys(): AsyncIterableIterator<string>;
+  values(): AsyncIterableIterator<FileSystemDirectoryHandle | FileSystemFileHandle>;
 }
 
 interface DataTransferItem {
@@ -51,6 +61,7 @@ interface FileSystemObserverConstructor {
 interface Window {
   showOpenFilePicker?(options?: OpenFilePickerOptions): Promise<FileSystemFileHandle[]>;
   showSaveFilePicker?(options?: SaveFilePickerOptions): Promise<FileSystemFileHandle>;
+  showDirectoryPicker?(options?: DirectoryPickerOptions): Promise<FileSystemDirectoryHandle>;
   FileSystemObserver?: FileSystemObserverConstructor;
 }
 

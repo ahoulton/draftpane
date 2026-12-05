@@ -110,6 +110,47 @@ describe('DraftStore', () => {
     expect(recovered.active.id).not.toBe('ghost');
     expect(recovered.list().length).toBe(2);
   });
+
+  it('stores bodies compressed and reads them back from a fresh store', () => {
+    const text = '# Notes\n\n' + '- a repeated list item with *emphasis* 😀\n'.repeat(300);
+    store.write(store.active.id, text);
+    const stored = storage.getItem(`draftpane:body:${store.active.id}`)!;
+    expect(stored.length).toBeLessThan(text.length / 4);
+    expect(new DraftStore(storage).read(store.active.id)).toBe(text);
+  });
+
+  it('migrates plain-text bodies from older versions', () => {
+    const legacy = freshStorage();
+    const text = 'legacy draft body\n'.repeat(100);
+    legacy.setItem('draftpane:drafts', JSON.stringify({ activeId: 'old', drafts: [{ id: 'old', name: 'old.md', updatedAt: 1 }] }));
+    legacy.setItem('draftpane:draft:old', text);
+    const migrated = new DraftStore(legacy);
+    expect(legacy.getItem('draftpane:draft:old')).toBeNull();
+    expect(legacy.getItem('draftpane:body:old')!.length).toBeLessThan(text.length);
+    expect(migrated.read('old')).toBe(text);
+  });
+
+  it('keeps a plain-text body readable when migrating it exceeds the quota', () => {
+    const full = freshStorage();
+    full.setItem('draftpane:drafts', JSON.stringify({ activeId: 'old', drafts: [{ id: 'old', name: 'old.md', updatedAt: 1 }] }));
+    full.setItem('draftpane:draft:old', 'still here');
+    const setItem = full.setItem.bind(full);
+    full.setItem = (key, value) => {
+      if (key.startsWith('draftpane:body:')) throw new DOMException('full', 'QuotaExceededError');
+      setItem(key, value);
+    };
+    expect(new DraftStore(full).read('old')).toBe('still here');
+  });
+
+  it('removes both current and legacy bodies when a draft is deleted', () => {
+    const a = store.active;
+    store.write(a.id, 'body');
+    storage.setItem(`draftpane:draft:${a.id}`, 'stale');
+    store.create();
+    store.remove(a.id);
+    expect(storage.getItem(`draftpane:body:${a.id}`)).toBeNull();
+    expect(storage.getItem(`draftpane:draft:${a.id}`)).toBeNull();
+  });
 });
 
 describe('nextUntitledName', () => {

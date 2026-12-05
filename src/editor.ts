@@ -92,8 +92,13 @@ const mathLivePreview = ViewPlugin.fromClass(
 );
 
 const styling = (raw: boolean): Extension => (raw ? [] : [syntaxHighlighting(livePreview), mathLivePreview]);
+// Read-only content is not contenteditable; a tabindex keeps it focusable so selection,
+// select-all and copy go through CodeMirror, which copies the full text rather than only
+// the lines currently rendered.
 const access = (readOnly: boolean): Extension =>
-  readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [];
+  readOnly
+    ? [EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({ tabindex: '0' })]
+    : [];
 
 /** One CodeMirror view serving Write (hybrid), Write + Raw and Read + Raw. */
 export class MarkdownEditor {
@@ -114,13 +119,20 @@ export class MarkdownEditor {
   }
 
   /**
-   * Replaces the document with fresh undo history; does not count as an edit.
-   * `keepCursor` clamps the current selection into the new text (used when reloading from disk).
+   * Replaces the document with fresh undo history; does not count as an edit. A new
+   * document starts scrolled to the top. `keepCursor` instead clamps the current selection
+   * into the new text and keeps it in view (used when reloading from disk).
    */
   load(text: string, keepCursor = false): void {
     const head = keepCursor ? Math.min(this.view.state.selection.main.head, text.length) : 0;
     this.view.setState(this.createState(text, head));
-    if (keepCursor) this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: 'center' }) });
+    this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: keepCursor ? 'center' : 'start' }) });
+  }
+
+  /** Selects the whole document and focuses it, in read-only presentations too. */
+  selectAll(): void {
+    this.view.focus();
+    this.view.dispatch({ selection: { anchor: 0, head: this.view.state.doc.length } });
   }
 
   present(presentation: Presentation): void {

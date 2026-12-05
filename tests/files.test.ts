@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACCEPT, chooseFileFallback, pickFileToOpen, setupLaunchQueue } from '../src/files';
+import {
+  ACCEPT,
+  chooseFileFallback,
+  createUntitledFile,
+  listMarkdownFiles,
+  pickFileToOpen,
+  setupLaunchQueue,
+} from '../src/files';
 
 function setUserAgent(userAgent: string): void {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
@@ -184,5 +191,76 @@ describe('setupLaunchQueue', () => {
 
     consumer!({ files: [] });
     expect(onLaunchFile).toHaveBeenCalledTimes(1);
+  });
+});
+
+type FakeTree = { [name: string]: FakeTree | string };
+
+/** In-memory stand-in for a FileSystemDirectoryHandle; string leaves are files. */
+function fakeFolder(name: string, tree: FakeTree): FileSystemDirectoryHandle {
+  const children = (): (FileSystemDirectoryHandle | FileSystemFileHandle)[] =>
+    Object.entries(tree).map(([child, value]) =>
+      typeof value === 'string'
+        ? ({ kind: 'file', name: child } as FileSystemFileHandle)
+        : fakeFolder(child, value),
+    );
+  return {
+    kind: 'directory',
+    name,
+    async *values() {
+      yield* children();
+    },
+    async *keys() {
+      yield* Object.keys(tree);
+    },
+    async getFileHandle(file: string, options?: { create?: boolean }) {
+      if (!(file in tree) && !options?.create) throw new DOMException('missing', 'NotFoundError');
+      tree[file] ??= '';
+      return { kind: 'file', name: file } as FileSystemFileHandle;
+    },
+  } as unknown as FileSystemDirectoryHandle;
+}
+
+describe('listMarkdownFiles', () => {
+  it('lists Markdown files in subfolders by path, skipping hidden entries, node_modules and other files', async () => {
+    const folder = fakeFolder('notes', {
+      'b.md': '',
+      'image.png': '',
+      '.draft.md': '',
+      '.git': { 'HEAD.md': '' },
+      node_modules: { 'pkg.md': '' },
+      'chapter 10': { 'end.markdown': '' },
+      'chapter 2': { 'start.txt': '', deep: { 'A.md': '' } },
+    });
+    const { files, truncated } = await listMarkdownFiles(folder);
+    expect(files.map((f) => f.path)).toEqual([
+      'b.md',
+      'chapter 2/deep/A.md',
+      'chapter 2/start.txt',
+      'chapter 10/end.markdown',
+    ]);
+    expect(files[0]!.handle.name).toBe('b.md');
+    expect(truncated).toBe(false);
+  });
+
+  it('keeps the shallowest files and reports truncation past the limit', async () => {
+    const folder = fakeFolder('notes', { sub: { 'deep.md': '' }, 'a.md': '', 'b.md': '' });
+    const { files, truncated } = await listMarkdownFiles(folder, 2);
+    expect(files.map((f) => f.path)).toEqual(['a.md', 'b.md']);
+    expect(truncated).toBe(true);
+  });
+
+  it('does not report truncation when the folder holds exactly the limit', async () => {
+    const { truncated } = await listMarkdownFiles(fakeFolder('notes', { 'a.md': '', 'b.md': '' }), 2);
+    expect(truncated).toBe(false);
+  });
+});
+
+describe('createUntitledFile', () => {
+  it('creates the first untitled name that is free regardless of case', async () => {
+    const tree: FakeTree = { 'Untitled.md': '', 'untitled-2.md': '' };
+    const handle = await createUntitledFile(fakeFolder('notes', tree));
+    expect(handle.name).toBe('untitled-3.md');
+    expect(Object.keys(tree)).toContain('untitled-3.md');
   });
 });

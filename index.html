@@ -98,9 +98,23 @@
         </div>
         <div class="row file-actions-row">
           <button type="button" id="import-file" class="btn btn-sm">Open File…</button>
+          <button type="button" id="open-folder" class="btn btn-sm" hidden>Open Folder…</button>
           <button type="button" id="export-file" class="btn btn-sm">Export…</button>
         </div>
-        <p class="hint">Drop a <code>.md</code> file onto the window to open.</p>
+        <p class="hint">Drop a <code>.md</code> file<span id="drop-folder-hint" hidden> or a folder</span> onto the window to open.</p>
+      </section>
+
+      <section id="folder-section" class="section" hidden>
+        <div class="row row-between section-header">
+          <h2 class="section-label folder-label">Folder · <span id="folder-name"></span></h2>
+          <div class="row folder-actions">
+            <button type="button" id="new-folder-file" class="btn btn-sm btn-quiet">+ New File</button>
+            <button type="button" id="close-folder" class="btn btn-sm btn-quiet">Close</button>
+          </div>
+        </div>
+        <ul id="folder-list" class="draft-list"></ul>
+        <p id="folder-hint" class="hint" hidden></p>
+        <button type="button" id="folder-allow" class="btn btn-sm folder-allow" hidden>Allow Access</button>
       </section>
 
       <section class="section">
