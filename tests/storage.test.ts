@@ -32,6 +32,60 @@ function freshStorage(): Storage {
   } as Storage;
 }
 
+/** `freshStorage` that throws QuotaExceededError once keys plus values exceed `limit` characters. */
+function limitedStorage(limit: number): Storage {
+  const storage = freshStorage();
+  const used = (): number => {
+    let total = 0;
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i)!;
+      total += key.length + storage.getItem(key)!.length;
+    }
+    return total;
+  };
+  const setItem = storage.setItem.bind(storage);
+  storage.setItem = (key, value) => {
+    const previous = storage.getItem(key);
+    const next = used() - (previous === null ? 0 : key.length + previous.length) + key.length + value.length;
+    if (next > limit) throw new DOMException('full', 'QuotaExceededError');
+    setItem(key, value);
+  };
+  return storage;
+}
+
+/** Text deflate cannot shrink, so its encoded body is as large as the legacy one. */
+function incompressible(length: number): string {
+  let state = 7;
+  let text = '';
+  while (text.length < length) {
+    state = (state * 1103515245 + 12345) % 2 ** 31;
+    text += String.fromCharCode(0x4e00 + (state % 0x5000));
+  }
+  return text;
+}
+
+const LEGACY_INDEX = JSON.stringify({ activeId: 'old', drafts: [{ id: 'old', name: 'old.md', updatedAt: 1 }] });
+
+/** Near-full storage holding a legacy body that has room for one copy only. */
+function tightLegacyStorage(text: string): Storage {
+  const tight = limitedStorage(LEGACY_INDEX.length + 'draftpane:drafts'.length + text.length + 200);
+  tight.setItem('draftpane:drafts', LEGACY_INDEX);
+  tight.setItem('draftpane:draft:old', text);
+  return tight;
+}
+
+/** A store whose startup migration was refused, leaving the legacy body in place. */
+function strandedLegacyStore(tight: Storage): DraftStore {
+  const setItem = tight.setItem;
+  tight.setItem = (key, value) => {
+    if (key.startsWith('draftpane:body:')) throw new DOMException('full', 'QuotaExceededError');
+    setItem(key, value);
+  };
+  const store = new DraftStore(tight);
+  tight.setItem = setItem;
+  return store;
+}
+
 describe('DraftStore', () => {
   let storage: Storage;
   let store: DraftStore;
@@ -150,6 +204,33 @@ describe('DraftStore', () => {
     store.remove(a.id);
     expect(storage.getItem(`draftpane:body:${a.id}`)).toBeNull();
     expect(storage.getItem(`draftpane:draft:${a.id}`)).toBeNull();
+  });
+
+  it('migrates a legacy body that only fits by replacing it', () => {
+    const text = incompressible(2000);
+    const tight = tightLegacyStorage(text);
+    const migrated = new DraftStore(tight);
+    expect(tight.getItem('draftpane:draft:old')).toBeNull();
+    expect(migrated.read('old')).toBe(text);
+  });
+
+  it('lets an autosave replace a legacy body that could not be migrated', () => {
+    const tight = tightLegacyStorage(incompressible(2000));
+    const store = strandedLegacyStore(tight);
+    expect(tight.getItem('draftpane:draft:old')).not.toBeNull();
+    const edited = incompressible(2010);
+    store.write('old', edited);
+    expect(tight.getItem('draftpane:draft:old')).toBeNull();
+    expect(new DraftStore(tight).read('old')).toBe(edited);
+  });
+
+  it('restores the legacy body when even the replacing write does not fit', () => {
+    const text = incompressible(2000);
+    const tight = tightLegacyStorage(text);
+    const store = strandedLegacyStore(tight);
+    expect(() => store.write('old', incompressible(4000))).toThrow();
+    expect(tight.getItem('draftpane:draft:old')).toBe(text);
+    expect(store.read('old')).toBe(text);
   });
 });
 

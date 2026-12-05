@@ -92,8 +92,7 @@ export class DraftStore {
   /** Throws if the browser quota is exceeded. */
   write(id: string, text: string): void {
     const draft = this.require(id);
-    this.storage.setItem(contentKey(id), encodeDraft(text));
-    this.storage.removeItem(legacyContentKey(id));
+    this.putBody(id, encodeDraft(text));
     draft.updatedAt = Date.now();
     this.persist();
   }
@@ -153,11 +152,26 @@ export class DraftStore {
       const legacy = this.storage.getItem(legacyContentKey(id));
       if (legacy === null) continue;
       try {
-        this.storage.setItem(contentKey(id), encodeDraft(legacy));
-        this.storage.removeItem(legacyContentKey(id));
+        this.putBody(id, encodeDraft(legacy));
       } catch {
         // Quota exceeded: `read` falls back to the legacy key until the next successful write.
       }
+    }
+  }
+
+  /**
+   * Stores an encoded body, replacing any legacy plain-text body. The legacy key is removed
+   * first so its space counts toward the new body near the quota; if the write still fails,
+   * the legacy body (which fits in the space it just freed) is put back and the error rethrown.
+   */
+  private putBody(id: string, encoded: string): void {
+    const legacy = this.storage.getItem(legacyContentKey(id));
+    if (legacy !== null) this.storage.removeItem(legacyContentKey(id));
+    try {
+      this.storage.setItem(contentKey(id), encoded);
+    } catch (error) {
+      if (legacy !== null) this.storage.setItem(legacyContentKey(id), legacy);
+      throw error;
     }
   }
 
