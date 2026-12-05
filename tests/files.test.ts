@@ -222,7 +222,7 @@ function fakeFolder(name: string, tree: FakeTree): FileSystemDirectoryHandle {
 }
 
 describe('listMarkdownFiles', () => {
-  it('lists Markdown files in subfolders by path, skipping hidden entries, node_modules and other files', async () => {
+  it('lists Markdown files in tree order, skipping hidden entries, node_modules and other files', async () => {
     const folder = fakeFolder('notes', {
       'b.md': '',
       'image.png': '',
@@ -235,12 +235,33 @@ describe('listMarkdownFiles', () => {
     const { files, truncated } = await listMarkdownFiles(folder);
     expect(files.map((f) => f.path)).toEqual([
       'b.md',
-      'chapter 2/deep/A.md',
       'chapter 2/start.txt',
+      'chapter 2/deep/A.md',
       'chapter 10/end.markdown',
     ]);
     expect(files[0]!.handle.name).toBe('b.md');
     expect(truncated).toBe(false);
+  });
+
+  it("keeps each folder's files together, ahead of its subfolders", async () => {
+    const folder = fakeFolder('notes', {
+      'z.md': '',
+      a: { 'z.md': '', b: { 'x.md': '' }, 'a.md': '' },
+      'a-b': { 'y.md': '' },
+      Notes: { 'n.md': '' },
+      notes: { 'm.md': '', 'o.md': '' },
+    });
+    const { files } = await listMarkdownFiles(folder);
+    expect(files.map((f) => f.path)).toEqual([
+      'z.md',
+      'a/a.md',
+      'a/z.md',
+      'a/b/x.md',
+      'a-b/y.md',
+      'Notes/n.md',
+      'notes/m.md',
+      'notes/o.md',
+    ]);
   });
 
   it('keeps the shallowest files and reports truncation past the limit', async () => {

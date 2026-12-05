@@ -961,15 +961,39 @@ function renderFolder(): void {
   const hint = byId('folder-hint');
   hint.textContent = folderHint(folder);
   hint.hidden = hint.textContent === '';
-  byId('folder-list').replaceChildren(
-    ...(needsPermission ? [] : (files ?? [])).map((entry) => {
-      const slash = entry.path.lastIndexOf('/');
-      const current = doc.kind === 'file' && entry.path === currentPath;
-      return menuItem(entry.path.slice(slash + 1), entry.path.slice(0, Math.max(0, slash)), current, () => {
-        void openHandle(entry.handle);
-      });
-    }),
-  );
+  const rows: HTMLLIElement[] = [];
+  // Files arrive in tree order, so a heading is due whenever a path enters a folder the previous one was not in.
+  let openFolders: string[] = [];
+  for (const entry of needsPermission ? [] : (files ?? [])) {
+    const folders = entry.path.split('/');
+    const name = folders.pop()!;
+    let shared = 0;
+    while (shared < folders.length && folders[shared] === openFolders[shared]) shared++;
+    for (let depth = shared; depth < folders.length; depth++) rows.push(folderHeading(folders[depth]!, depth));
+    openFolders = folders;
+    const current = doc.kind === 'file' && entry.path === currentPath;
+    const row = menuItem(name, '', current, () => {
+      void openHandle(entry.handle);
+    });
+    row.style.setProperty('--depth', String(folders.length));
+    rows.push(row);
+  }
+  byId('folder-list').replaceChildren(...rows);
+}
+
+const FOLDER_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>';
+
+function folderHeading(name: string, depth: number): HTMLLIElement {
+  const item = document.createElement('li');
+  item.className = 'folder-dir';
+  item.style.setProperty('--depth', String(depth));
+  item.innerHTML = FOLDER_ICON;
+  const label = document.createElement('span');
+  label.className = 'folder-dir-name';
+  label.textContent = name;
+  item.append(label);
+  return item;
 }
 
 function folderHint({ files, needsPermission, truncated }: OpenFolder): string {
