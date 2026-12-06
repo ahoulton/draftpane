@@ -289,6 +289,113 @@ markdown.block.ruler.before('fence', 'math_block', mathBlock, {
   alt: ['paragraph', 'reference', 'blockquote', 'list'],
 });
 markdown.inline.ruler.after('escape', 'math_inline', mathInline);
+
+/** HTML void elements: they never take a closing tag, so they always count as HTML. */
+const VOID_ELEMENTS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+
+const TAG_NAME = '[A-Za-z][A-Za-z0-9-]*';
+const TAG_ATTRIBUTES = `(?:\\s+[^\\s"'>/=]+(?:\\s*=\\s*(?:[^\\s"'=<>\`]+|'[^']*'|"[^"]*"))?)*\\s*`;
+/** Every opening (name, `/>`) or closing (name) tag in a piece of raw HTML. */
+const ANY_TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>|</(${TAG_NAME})\\s*>`, 'g');
+const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+/** Elements whose content is raw text, not HTML: tags in it are not tags. */
+const RAW_TEXT_ELEMENT = /(<(script|style|pre|textarea)\b[^>]*>)([\s\S]*?)(<\/\2\s*>|$)/gi;
+const blank = (text: string) => text.replace(/[^\n]/g, ' ');
+
+interface TagOccurrence {
+  token: Token;
+  /** True for the first tag of an `html_block`, which decides whether the block is HTML at all. */
+  leading: boolean;
+}
+
+/** All `html_block` and `html_inline` tokens in document order. */
+function htmlTokens(tokens: Token[], found: Token[] = []): Token[] {
+  for (const token of tokens) {
+    if (token.type === 'html_block' || token.type === 'html_inline') found.push(token);
+    if (token.children) htmlTokens(token.children, found);
+  }
+  return found;
+}
+
+/**
+ * The opening tags that nothing later closes, found among the HTML markdown-it itself parsed.
+ * That already leaves out code, fences, comments and escaped text, so a `</x>` in any of them
+ * can never close an `<x>`. Each `</name>` pairs with the nearest still-open `<name>` before it.
+ */
+function unclosedOpeners(tokens: Token[]): TagOccurrence[] {
+  const open = new Map<string, TagOccurrence[]>();
+  for (const token of htmlTokens(tokens)) {
+    const html = token.content
+      .replace(HTML_COMMENT, blank)
+      .replace(RAW_TEXT_ELEMENT, (_, openTag: string, __: string, body: string, closeTag: string) => openTag + blank(body) + closeTag);
+    let first = true;
+    for (const match of html.matchAll(ANY_TAG)) {
+      const [, openName, selfClosing, closeName] = match;
+      const leading = first && match.index === html.length - html.trimStart().length;
+      first = false;
+      if (openName !== undefined) {
+        const name = openName.toLowerCase();
+        if (selfClosing === '/' || VOID_ELEMENTS.has(name)) continue;
+        let stack = open.get(name);
+        if (!stack) open.set(name, (stack = []));
+        stack.push({ token, leading: token.type === 'html_block' && leading });
+      } else {
+        open.get(closeName!.toLowerCase())?.pop();
+      }
+    }
+  }
+  return [...open.values()].flat();
+}
+
+/**
+ * Tag-like text with no closing tag later on, such as a stray `<one>`, is shown as text. As raw
+ * HTML, DOMPurify would drop the unknown tag, and an HTML block would also take the lines after
+ * it out of Markdown. Runs after the inline rule so it sees exactly what markdown-it parsed as
+ * HTML. Void and `/>` tags, closing tags and comments are left alone.
+ */
+function unclosedTagsAsText(state: StateCore): void {
+  // An HTML block that opens with an unclosed tag becomes a paragraph, so its text is parsed as
+  // Markdown again; its tags are then judged one by one as inline HTML below.
+  const blocks = new Set(unclosedOpeners(state.tokens).filter((tag) => tag.leading).map((tag) => tag.token));
+  if (blocks.size > 0) {
+    const tokens: Token[] = [];
+    for (const token of state.tokens) {
+      if (!blocks.has(token)) {
+        tokens.push(token);
+        continue;
+      }
+      // Re-parse the text with the block parser, minus the HTML block rule that produced it, so
+      // block syntax on the following lines (lists, quotes) still works.
+      const parsed: Token[] = [];
+      state.md.disable('html_block', true);
+      try {
+        state.md.block.parse(token.content, state.md, state.env, parsed);
+      } finally {
+        state.md.enable('html_block', true);
+      }
+      const firstLine = token.map?.[0] ?? 0;
+      for (const block of parsed) {
+        block.level += token.level;
+        if (block.map) block.map = [block.map[0] + firstLine, block.map[1] + firstLine];
+        if (block.type === 'inline') {
+          block.children = [];
+          state.md.inline.parse(block.content, state.md, state.env, block.children);
+        }
+        tokens.push(block);
+      }
+    }
+    state.tokens = tokens;
+  }
+
+  for (const { token } of unclosedOpeners(state.tokens)) {
+    if (token.type !== 'html_inline') continue;
+    token.type = 'text';
+  }
+}
+
+markdown.core.ruler.after('inline', 'unclosed_tags', unclosedTagsAsText);
 markdown.core.ruler.push('task_lists', taskLists);
 
 markdown.renderer.rules.math_block = (tokens, idx, _options, env) =>
