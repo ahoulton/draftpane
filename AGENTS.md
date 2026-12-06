@@ -39,6 +39,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `src/stats.ts`: Text metrics (`countWords`, `readingMinutes`).
   - `src/debounce.ts`: Debounce scheduler interface (`schedule`, `flush`, `cancel`).
   - `src/fs-access.d.ts`: Ambient typings for File System Access API and `FileSystemObserver`.
+  - `src/sw.js`: Service worker source (plain JS, not type-checked). Its `__SW_CACHE_NAME__` placeholder is replaced with `draftpane-v<package.json version>` by the `draftpane-service-worker` plugin in `vite.config.ts`, which emits `/sw.js` on build and serves it in dev. Bump the version to retire old caches.
   - `src/styles.css`: CSS styling, theme definitions (`light` / `dark`), CSS variables, CodeMirror overrides.
 - `tests/`: Automated unit test suites run with Vitest.
   - `tests/render.test.ts`: Markdown parsing, task lists, and HTML/XSS sanitization rules (runs in `jsdom`).
@@ -46,6 +47,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `tests/draft-codec.test.ts`: Draft encoding round-trips (length parity, emoji, lone surrogates) and storage-safe output.
   - `tests/files.test.ts`: Picker options, `<input type="file">` fallback, launch queue, folder listing, and untitled file creation.
   - `tests/folder-tree.test.ts`: Folder tree rows: folders-first nesting, collapsed folders hiding their contents, ancestor reveal.
+  - `tests/sw-build.test.ts`: Service worker cache name injection (runs in `node`).
   - `tests/stats.test.ts`: Word counting edge cases (links, HTML tags, hyphens) and reading time heuristics.
 - `public/`: Static web assets (favicons, SVG icon, apple-touch-icon).
 
@@ -106,7 +108,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
 - `src/files.ts`: File System Access API integration, permission checking, fallback file I/O, and IndexedDB persistence.
 - `src/ui.ts`: UI helper utilities (DOM lookup, native dialog modal, toasts, formatters).
 - `package.json`: Project metadata, scripts, engine restrictions (`node >=22.12`), and dependencies.
-- `vite.config.ts`: Vite bundler configuration (`build.target: 'es2022'`) and Vitest configuration (`test.environment: 'happy-dom'`).
+- `vite.config.ts`: Vite bundler configuration (`build.target: 'es2022'`, service worker plugin) and Vitest configuration (`test.environment: 'happy-dom'`).
 - `tsconfig.json`: Strict TypeScript compiler configuration.
 - `wrangler.jsonc`: Cloudflare Pages / Workers static assets deployment configuration.
 - `index.html`: Main HTML entry point, containing semantic DOM structure, popover, dialog, and pre-paint theme script.

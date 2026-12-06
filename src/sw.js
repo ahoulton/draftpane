@@ -1,4 +1,5 @@
-const CACHE_NAME = 'draftpane-v0.4.5';
+// Replaced at build time (and when served by the dev server) by vite.config.ts.
+const CACHE_NAME = __SW_CACHE_NAME__;
 const SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
