@@ -188,6 +188,22 @@ describe('renderMarkdown', () => {
       expect(html).toContain('<strong>bold</strong>');
     });
 
+    it('keeps block syntax after an unclosed own-line tag', async () => {
+      const html = await renderMarkdown('<note>\n- one\n- two');
+      expect(html).toContain('&lt;note&gt;');
+      expect(html).toContain('<ul>');
+      expect(html).toContain('<li>one</li>');
+      const quote = await renderMarkdown('<note>\n> quoted');
+      expect(quote).toContain('<blockquote>');
+    });
+
+    it('ignores tag-like text inside script, style and pre content when pairing', async () => {
+      const html = await renderMarkdown('<x>\n\n<pre>\n</x>\n</pre>');
+      expect(html).toContain('&lt;x&gt;');
+      expect(html).toContain('<pre>');
+      expect(await renderMarkdown('<x>\n\n<script>\n</x>\n</script>')).toContain('&lt;x&gt;');
+    });
+
     it('pairs nested tags of the same name', async () => {
       expect(await renderMarkdown('a <span>b <span>c</span> d</span> e')).toContain('<span>b <span>c</span> d</span>');
     });

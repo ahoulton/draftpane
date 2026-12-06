@@ -300,6 +300,9 @@ const TAG_ATTRIBUTES = `(?:\\s+[^\\s"'>/=]+(?:\\s*=\\s*(?:[^\\s"'=<>\`]+|'[^']*'
 /** Every opening (name, `/>`) or closing (name) tag in a piece of raw HTML. */
 const ANY_TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>|</(${TAG_NAME})\\s*>`, 'g');
 const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+/** Elements whose content is raw text, not HTML: tags in it are not tags. */
+const RAW_TEXT_ELEMENT = /(<(script|style|pre|textarea)\b[^>]*>)([\s\S]*?)(<\/\2\s*>|$)/gi;
+const blank = (text: string) => text.replace(/[^\n]/g, ' ');
 
 interface TagOccurrence {
   token: Token;
@@ -324,7 +327,9 @@ function htmlTokens(tokens: Token[], found: Token[] = []): Token[] {
 function unclosedOpeners(tokens: Token[]): TagOccurrence[] {
   const open = new Map<string, TagOccurrence[]>();
   for (const token of htmlTokens(tokens)) {
-    const html = token.content.replace(HTML_COMMENT, (comment) => ' '.repeat(comment.length));
+    const html = token.content
+      .replace(HTML_COMMENT, blank)
+      .replace(RAW_TEXT_ELEMENT, (_, openTag: string, __: string, body: string, closeTag: string) => openTag + blank(body) + closeTag);
     let first = true;
     for (const match of html.matchAll(ANY_TAG)) {
       const [, openName, selfClosing, closeName] = match;
@@ -361,21 +366,25 @@ function unclosedTagsAsText(state: StateCore): void {
         tokens.push(token);
         continue;
       }
-      const open = new state.Token('paragraph_open', 'p', 1);
-      open.block = true;
-      open.map = token.map;
-      open.level = token.level;
-      const inline = new state.Token('inline', '', 0);
-      inline.block = true;
-      inline.map = token.map;
-      inline.level = token.level + 1;
-      inline.content = token.content.trim();
-      inline.children = [];
-      state.md.inline.parse(inline.content, state.md, state.env, inline.children);
-      const close = new state.Token('paragraph_close', 'p', -1);
-      close.block = true;
-      close.level = token.level;
-      tokens.push(open, inline, close);
+      // Re-parse the text with the block parser, minus the HTML block rule that produced it, so
+      // block syntax on the following lines (lists, quotes) still works.
+      const parsed: Token[] = [];
+      state.md.disable('html_block', true);
+      try {
+        state.md.block.parse(token.content, state.md, state.env, parsed);
+      } finally {
+        state.md.enable('html_block', true);
+      }
+      const firstLine = token.map?.[0] ?? 0;
+      for (const block of parsed) {
+        block.level += token.level;
+        if (block.map) block.map = [block.map[0] + firstLine, block.map[1] + firstLine];
+        if (block.type === 'inline') {
+          block.children = [];
+          state.md.inline.parse(block.content, state.md, state.env, block.children);
+        }
+        tokens.push(block);
+      }
     }
     state.tokens = tokens;
   }
