@@ -674,7 +674,7 @@ function applyMode(): void {
   preview.hidden = !formattedVisible;
   byId('editor').hidden = formattedVisible;
   editor.present({ raw: currentView === 'raw', readOnly: currentMode === 'read' });
-  if (formattedVisible) refreshPreview();
+  if (formattedVisible) void refreshPreview();
   updateEditorWidth();
   if (currentMode === 'write') editor.focus();
   for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
@@ -702,10 +702,26 @@ function toggleMode(): void {
   setMode(currentMode === 'read' ? 'write' : 'read');
 }
 
-function refreshPreview(): void {
+let previewGeneration = 0;
+
+/**
+ * Rendering is async because KaTeX is loaded on demand, so only the latest request may
+ * write to the preview. Stale content is cleared first so another document never shows
+ * while math is loading.
+ */
+async function refreshPreview(): Promise<void> {
   if (preview.hidden) return;
+  const generation = ++previewGeneration;
   const source = editor.text;
-  preview.innerHTML = source === '' ? '<p class="preview-empty">Nothing to read yet.</p>' : renderMarkdown(source);
+  if (source === '') {
+    preview.innerHTML = '<p class="preview-empty">Nothing to read yet.</p>';
+    return;
+  }
+  preview.replaceChildren();
+  const html = await renderMarkdown(source);
+  if (generation !== previewGeneration || preview.hidden) return;
+  preview.innerHTML = html;
+  updateEditorWidth();
 }
 
 /**
