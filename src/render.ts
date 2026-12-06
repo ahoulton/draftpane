@@ -1,7 +1,35 @@
-import MarkdownIt, { type StateBlock, type StateCore, type StateInline } from 'markdown-it';
+import MarkdownIt, { type StateBlock, type StateCore, type StateInline, type Token } from 'markdown-it';
 import deflist from 'markdown-it-deflist';
-import katex from 'katex';
 import DOMPurify from 'dompurify';
+
+type Katex = (typeof import('katex'))['default'];
+
+/**
+ * KaTeX is most of the bundle, so it is fetched only once a document actually contains math.
+ * A failed load is forgotten so the next render can retry (e.g. after coming back online).
+ */
+let katex: Katex | null = null;
+let katexLoading: Promise<Katex> | null = null;
+
+function loadKatex(): Promise<Katex> {
+  katexLoading ??= import('katex').then(
+    (module) => (katex = module.default),
+    (error: unknown) => {
+      katexLoading = null;
+      throw error;
+    },
+  );
+  return katexLoading;
+}
+
+function containsMath(tokens: Token[]): boolean {
+  return tokens.some(
+    (token) =>
+      token.type === 'math_block' ||
+      token.type === 'math_inline' ||
+      (token.children !== null && containsMath(token.children)),
+  );
+}
 
 const TASK_MARKER = /^\[([ xX])\](?=\s|$)\s?/;
 
@@ -232,6 +260,11 @@ function taskLists(state: StateCore): void {
 }
 
 function renderKatexSlot(latex: string, displayMode: boolean, env: MathRenderEnv): string {
+  if (!katex) {
+    // KaTeX could not be loaded: show the source rather than nothing.
+    const code = `<code class="math-source">${markdown.utils.escapeHtml(latex)}</code>`;
+    return displayMode ? `<pre>${code}</pre>\n` : code;
+  }
   const rendered = katex.renderToString(latex, {
     displayMode,
     macros: env.macros,
@@ -274,15 +307,26 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 });
 
-/** Markdown → sanitized HTML, safe to assign to innerHTML. */
-export function renderMarkdown(source: string): string {
+/**
+ * Markdown → sanitized HTML, safe to assign to innerHTML. Resolves without loading KaTeX
+ * unless the document contains math.
+ */
+export async function renderMarkdown(source: string): Promise<string> {
   const env: MathRenderEnv = {
     nonce: `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`,
     slots: [],
     macros: {},
     unclosedFromBySrc: new Map(),
   };
-  const sanitized = DOMPurify.sanitize(markdown.render(source, env));
+  const tokens = markdown.parse(source, env);
+  if (!katex && containsMath(tokens)) {
+    try {
+      await loadKatex();
+    } catch (error) {
+      console.error('DraftPane: could not load KaTeX, showing math as source', error);
+    }
+  }
+  const sanitized = DOMPurify.sanitize(markdown.renderer.render(tokens, markdown.options, env));
   if (env.slots.length === 0) return sanitized;
   const placeholder = new RegExp(`<(?:div|span) data-dp-math="${env.nonce}-(\\d+)"><\\/(?:div|span)>`, 'g');
   return sanitized.replace(placeholder, (_, index: string) => env.slots[Number(index)] ?? '');

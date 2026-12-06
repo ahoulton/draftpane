@@ -3,38 +3,38 @@ import { describe, expect, it } from 'vitest';
 import { renderMarkdown } from '../src/render';
 
 describe('renderMarkdown', () => {
-  it('renders headings, emphasis and code', () => {
-    const html = renderMarkdown('# Title\n\nSome *emphasis* and `code`.');
+  it('renders headings, emphasis and code', async () => {
+    const html = await renderMarkdown('# Title\n\nSome *emphasis* and `code`.');
     expect(html).toContain('<h1>Title</h1>');
     expect(html).toContain('<em>emphasis</em>');
     expect(html).toContain('<code>code</code>');
   });
 
-  it('keeps single newlines as line breaks in paragraphs and list items', () => {
-    const paragraph = renderMarkdown('Line 1\nLine 2\nLine 3\nLine 4');
+  it('keeps single newlines as line breaks in paragraphs and list items', async () => {
+    const paragraph = await renderMarkdown('Line 1\nLine 2\nLine 3\nLine 4');
     expect(paragraph).toMatch(/<p>Line 1<br>\s*Line 2<br>\s*Line 3<br>\s*Line 4<\/p>/);
-    const list = renderMarkdown('- Line 1\nLine 2\n- item\n  Line 3\n  Line 4');
+    const list = await renderMarkdown('- Line 1\nLine 2\n- item\n  Line 3\n  Line 4');
     expect(list).toMatch(/<li>Line 1<br>\s*Line 2<\/li>/);
     expect(list).toMatch(/<li>item<br>\s*Line 3<br>\s*Line 4<\/li>/);
   });
 
-  it('does not double explicit hard breaks', () => {
-    expect(renderMarkdown('Line 1  \nLine 2\\\nLine 3').match(/<br>/g)).toHaveLength(2);
+  it('does not double explicit hard breaks', async () => {
+    expect((await renderMarkdown('Line 1  \nLine 2\\\nLine 3')).match(/<br>/g)).toHaveLength(2);
   });
 
-  it('strips script tags from inline HTML', () => {
-    const html = renderMarkdown('safe\n\n<script>alert(1)</script>');
+  it('strips script tags from inline HTML', async () => {
+    const html = await renderMarkdown('safe\n\n<script>alert(1)</script>');
     expect(html).not.toContain('<script');
     expect(html).toContain('safe');
   });
 
-  it('does not emit javascript: link hrefs', () => {
-    const html = renderMarkdown('[click](javascript:alert(1))');
+  it('does not emit javascript: link hrefs', async () => {
+    const html = await renderMarkdown('[click](javascript:alert(1))');
     expect(html).not.toContain('href');
   });
 
-  it('adds target=_blank and rel to external links but not anchors', () => {
-    const html = renderMarkdown('[site](https://example.com) and [top](#top)');
+  it('adds target=_blank and rel to external links but not anchors', async () => {
+    const html = await renderMarkdown('[site](https://example.com) and [top](#top)');
     expect(html).toContain('href="https://example.com"');
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer"');
@@ -43,68 +43,68 @@ describe('renderMarkdown', () => {
     expect(anchor).not.toContain('target');
   });
 
-  it('renders GFM tables', () => {
-    const html = renderMarkdown('| a | b |\n| - | - |\n| 1 | 2 |');
+  it('renders GFM tables', async () => {
+    const html = await renderMarkdown('| a | b |\n| - | - |\n| 1 | 2 |');
     expect(html).toContain('<table>');
     expect(html).toContain('<th>a</th>');
     expect(html).toContain('<td>2</td>');
   });
 
-  it('renders task lists as disabled checkboxes with a marker class', () => {
-    const html = renderMarkdown('- [ ] open\n- [x] done');
+  it('renders task lists as disabled checkboxes with a marker class', async () => {
+    const html = await renderMarkdown('- [ ] open\n- [x] done');
     expect(html).toContain('<input type="checkbox" disabled=""');
     expect(html).toContain('<input type="checkbox" disabled="" checked=""');
     expect(html).toContain('task-list-item');
     expect(html).not.toContain('[ ] open');
   });
 
-  it('does not treat inline brackets as tasks outside list items', () => {
-    const html = renderMarkdown('A [x] in running text.');
+  it('does not treat inline brackets as tasks outside list items', async () => {
+    const html = await renderMarkdown('A [x] in running text.');
     expect(html).toContain('[x]');
     expect(html).not.toContain('task-list-item');
   });
 
-  it('renders code blocks without HTML processing', () => {
-    const html = renderMarkdown('```\n<div>raw</div>\n```');
+  it('renders code blocks without HTML processing', async () => {
+    const html = await renderMarkdown('```\n<div>raw</div>\n```');
     expect(html).toContain('&lt;div&gt;');
   });
 
-  it('renders inline and display LaTeX math with KaTeX', () => {
-    const html = renderMarkdown('Energy is $E = mc^2$.\n\n$$\n\\frac{a}{b}\n$$');
+  it('renders inline and display LaTeX math with KaTeX', async () => {
+    const html = await renderMarkdown('Energy is $E = mc^2$.\n\n$$\n\\frac{a}{b}\n$$');
     expect(html).toContain('class="katex"');
     expect(html).toContain('class="katex-display"');
     expect(html).toContain('<math');
   });
 
-  it('renders single-line display math blocks', () => {
-    const html = renderMarkdown('$$x^2 + y^2 = z^2$$');
+  it('renders single-line display math blocks', async () => {
+    const html = await renderMarkdown('$$x^2 + y^2 = z^2$$');
     expect(html).toContain('class="katex-display"');
   });
 
-  it('does not treat currency values or code as LaTeX math', () => {
-    const html = renderMarkdown('Costs $5 and $10, range $5-$10, code `$x$`.');
+  it('does not treat currency values or code as LaTeX math', async () => {
+    const html = await renderMarkdown('Costs $5 and $10, range $5-$10, code `$x$`.');
     expect(html).not.toContain('class="katex"');
     expect(html).toContain('$5 and $10');
     expect(html).toContain('<code>$x$</code>');
   });
 
-  it('supports document-scoped LaTeX macro definitions without leaking between renders', () => {
-    const withMacro = renderMarkdown('$$\\newcommand{\\myVec}{\\mathbf{v}}$$\n\n$\\myVec \\in \\mathbb{R}^3$');
+  it('supports document-scoped LaTeX macro definitions without leaking between renders', async () => {
+    const withMacro = await renderMarkdown('$$\\newcommand{\\myVec}{\\mathbf{v}}$$\n\n$\\myVec \\in \\mathbb{R}^3$');
     expect(withMacro).toContain('class="katex"');
     expect(withMacro).not.toContain('#cc0000');
 
-    const withoutMacro = renderMarkdown('$\\myVec$');
+    const withoutMacro = await renderMarkdown('$\\myVec$');
     expect(withoutMacro).toContain('#cc0000');
   });
 
-  it('safely escapes or blocks XSS payloads inside LaTeX math', () => {
-    const html = renderMarkdown('$\\text{<script>alert(1)</script>}$ and $\\href{javascript:alert(1)}{click}$');
+  it('safely escapes or blocks XSS payloads inside LaTeX math', async () => {
+    const html = await renderMarkdown('$\\text{<script>alert(1)</script>}$ and $\\href{javascript:alert(1)}{click}$');
     expect(html).not.toContain('<script');
     expect(html).not.toContain('href="javascript:');
   });
 
-  it('renders concise variable definitions as definition lists with math', () => {
-    const html = renderMarkdown('$F$\n: force (N)\n$m$\n: mass (kg)');
+  it('renders concise variable definitions as definition lists with math', async () => {
+    const html = await renderMarkdown('$F$\n: force (N)\n$m$\n: mass (kg)');
     expect(html).toContain('<dl>');
     expect(html).toContain('<dt>');
     expect(html).toContain('<dd>force (N)</dd>');
@@ -112,17 +112,17 @@ describe('renderMarkdown', () => {
     expect(html).toContain('class="katex"');
   });
 
-  it('handles many unclosed $$ paragraphs without quadratic rescanning', () => {
+  it('handles many unclosed $$ paragraphs without quadratic rescanning', async () => {
     const source = Array.from({ length: 2000 }, (_, i) => `$$x_${i}`).join('\n\n');
     const start = performance.now();
-    const html = renderMarkdown(source);
+    const html = await renderMarkdown(source);
     const elapsedMs = performance.now() - start;
     expect(html).toContain('$$x_0');
     expect(elapsedMs).toBeLessThan(500);
   });
 
-  it('does not let an unclosed $$ in a blockquote suppress later display math blocks', () => {
-    const html = renderMarkdown('> $$unclosed\n\n$$\n\\frac{1}{2}\n$$');
+  it('does not let an unclosed $$ in a blockquote suppress later display math blocks', async () => {
+    const html = await renderMarkdown('> $$unclosed\n\n$$\n\\frac{1}{2}\n$$');
     expect(html).toContain('<blockquote>');
     expect(html).toContain('$$unclosed');
     expect(html).toContain('class="katex-display"');

@@ -33,17 +33,26 @@ async function precacheShell() {
     }),
   );
 
-  const fontUrls = new Set();
+  // Fonts referenced by stylesheets, and lazily imported chunks (e.g. KaTeX) referenced by
+  // scripts as `./name-hash.js`, so they work offline without ever having been loaded online.
+  const lazyUrls = new Set();
   for (const [url, response] of fetchedAssets) {
-    if (!url.endsWith('.css')) continue;
-    const css = await response.clone().text();
-    for (const match of css.matchAll(/url\(["']?(\/assets\/[^"')]+\.woff2)["']?\)/g)) {
-      if (match[1] && !assetUrls.has(match[1])) fontUrls.add(match[1]);
+    if (url.endsWith('.css')) {
+      const css = await response.clone().text();
+      for (const match of css.matchAll(/url\(["']?(\/assets\/[^"')]+\.woff2)["']?\)/g)) {
+        if (match[1] && !assetUrls.has(match[1])) lazyUrls.add(match[1]);
+      }
+    } else if (url.endsWith('.js')) {
+      const js = await response.clone().text();
+      for (const match of js.matchAll(/import\(\s*[`"']\.\/([\w.-]+\.js)[`"']\s*\)/g)) {
+        const chunk = match[1] && new URL(match[1], new URL(url, self.location.origin)).pathname;
+        if (chunk && !assetUrls.has(chunk)) lazyUrls.add(chunk);
+      }
     }
   }
 
-  const fetchedFonts = await Promise.all(
-    [...fontUrls].map(async (url) => {
+  const fetchedLazy = await Promise.all(
+    [...lazyUrls].map(async (url) => {
       const response = await fetch(url);
       if (!response.ok || response.type !== 'basic') {
         throw new Error(`Failed to fetch shell asset ${url}: ${response.status}`);
@@ -54,7 +63,7 @@ async function precacheShell() {
 
   const cache = await caches.open(CACHE_NAME);
   await cache.put('/', indexResponse);
-  await Promise.all([...fetchedAssets, ...fetchedFonts].map(([url, response]) => cache.put(url, response)));
+  await Promise.all([...fetchedAssets, ...fetchedLazy].map(([url, response]) => cache.put(url, response)));
 }
 
 self.addEventListener('install', (event) => {

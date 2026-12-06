@@ -20,7 +20,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - Two modes: **Write** (default) and **Read** (`src/main.ts`).
   - Two views: **Formatted** (hybrid live-preview or rendered HTML) and **Raw** (monospaced plain Markdown).
   - **Write Mode**: CodeMirror manages editing with hybrid inline styling via `@lezer/highlight` tags (`src/editor.ts`). In Raw view, hybrid styling is swapped via a CodeMirror `Compartment`.
-  - **Read Mode**: CodeMirror host (`#editor`) is hidden; `#preview` is displayed. `renderMarkdown()` (`src/render.ts`) parses with `markdown-it` (`breaks: true`, so single newlines render as `<br>` instead of collapsing into spaces), converts GFM task lists to disabled checkboxes, sanitizes via `DOMPurify`, and adds `rel="noopener noreferrer"` to external links.
+  - **Read Mode**: CodeMirror host (`#editor`) is hidden; `#preview` is displayed. `renderMarkdown()` (`src/render.ts`) parses with `markdown-it` (`breaks: true`, so single newlines render as `<br>` instead of collapsing into spaces), converts GFM task lists to disabled checkboxes, sanitizes via `DOMPurify`, and adds `rel="noopener noreferrer"` to external links. `renderMarkdown()` is async: KaTeX is dynamically imported (its own chunk) only when the parsed tokens contain math, and if it fails to load the math is shown as escaped source. `refreshPreview()` uses a generation counter so only the latest render writes to `#preview`. `src/sw.js` precaches lazily imported chunks it finds in the entry script so math still works offline.
 - **External File Synchronization**:
   - Observes external edits on disk files via `FileSystemObserver` (with fallback to `file.lastModified` on `window` `focus` and `visibilitychange`).
   - If external modifications occur and editor is clean: reloads silently without losing cursor position.
@@ -43,6 +43,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `src/styles.css`: CSS styling, theme definitions (`light` / `dark`), CSS variables, CodeMirror overrides.
 - `tests/`: Automated unit test suites run with Vitest.
   - `tests/render.test.ts`: Markdown parsing, task lists, and HTML/XSS sanitization rules (runs in `jsdom`).
+  - `tests/render-lazy-math.test.ts` / `tests/render-math-fallback.test.ts`: KaTeX is imported only for documents with math (once), and a failed import falls back to escaped source and retries.
   - `tests/storage.test.ts`: `DraftStore` operations, compressed bodies and legacy migration, recovery from corrupt JSON, untitled naming, settings validation.
   - `tests/draft-codec.test.ts`: Draft encoding round-trips (length parity, emoji, lone surrogates) and storage-safe output.
   - `tests/files.test.ts`: Picker options, `<input type="file">` fallback, launch queue, folder listing, and untitled file creation.
