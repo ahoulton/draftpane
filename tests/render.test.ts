@@ -157,6 +157,15 @@ describe('renderMarkdown', () => {
       expect(inline).toContain('a &lt;b&gt; stray and <b>bold</b>');
     });
 
+    it('ignores tag-like text in code spans and fences when pairing', async () => {
+      const span = await renderMarkdown('a <span>b `<span>` c</span>');
+      expect(span).toContain('<span>b <code>&lt;span&gt;</code> c</span>');
+      const fence = await renderMarkdown('<div>\n\n```\n<div>\n```\n\n</div>');
+      expect(fence).toContain('<div>');
+      expect(fence).toContain('&lt;div&gt;');
+      expect(await renderMarkdown('```\n</x>\n```\n\n<x> stray')).toContain('&lt;x&gt; stray');
+    });
+
     it('pairs nested tags of the same name', async () => {
       expect(await renderMarkdown('a <span>b <span>c</span> d</span> e')).toContain('<span>b <span>c</span> d</span>');
     });

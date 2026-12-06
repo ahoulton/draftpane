@@ -303,6 +303,15 @@ const OPEN_TAG_AT = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>`, 'y');
 /** Every opening (name, `/>`) or closing (name) tag in a source. */
 const ANY_TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>|</(${TAG_NAME})\\s*>`, 'g');
 
+const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n {0,3}\1[`~]*[ \t]*(?=\n|$)|$)|$)/gm;
+const CODE_SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)/g;
+
+/** `src` with fenced code and code spans blanked out (same length), so tags in code are not paired. */
+function maskCode(src: string): string {
+  const blank = (code: string) => code.replace(/[^\n]/g, ' ');
+  return src.replace(CODE_FENCE, blank).replace(CODE_SPAN, blank);
+}
+
 /**
  * Offsets of the opening tags in `src` that a later closing tag closes. One pass pairs each
  * `</name>` with the nearest still-open `<name>` before it, so a stray `<x>` stays unclosed even
@@ -313,7 +322,7 @@ function closedOpenTags(src: string, env: MathRenderEnv | undefined): Set<number
   if (cached) return cached;
   const closed = new Set<number>();
   const open = new Map<string, number[]>();
-  for (const match of src.matchAll(ANY_TAG)) {
+  for (const match of maskCode(src).matchAll(ANY_TAG)) {
     const [, openName, selfClosing, closeName] = match;
     if (openName !== undefined) {
       const name = openName.toLowerCase();
