@@ -166,6 +166,12 @@ describe('renderMarkdown', () => {
       expect(await renderMarkdown('```\n</x>\n```\n\n<x> stray')).toContain('&lt;x&gt; stray');
     });
 
+    it('ignores closing tags inside fences nested in lists and quotes, and inside HTML comments', async () => {
+      expect(await renderMarkdown('<x> stray\n\n- ```\n  </x>\n  ```')).toContain('&lt;x&gt; stray');
+      expect(await renderMarkdown('<x> stray\n\n> ```\n> </x>\n> ```')).toContain('&lt;x&gt; stray');
+      expect(await renderMarkdown('<x> stray\n\n<!-- </x> -->')).toContain('&lt;x&gt; stray');
+    });
+
     it('pairs nested tags of the same name', async () => {
       expect(await renderMarkdown('a <span>b <span>c</span> d</span> e')).toContain('<span>b <span>c</span> d</span>');
     });

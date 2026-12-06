@@ -303,13 +303,22 @@ const OPEN_TAG_AT = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>`, 'y');
 /** Every opening (name, `/>`) or closing (name) tag in a source. */
 const ANY_TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>|</(${TAG_NAME})\\s*>`, 'g');
 
-const CODE_FENCE = /^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n {0,3}\1[`~]*[ \t]*(?=\n|$)|$)|$)/gm;
+/** Blockquote and list markers that may precede a fence line inside a container. */
+const CONTAINER_PREFIX = '(?:[ \\t>]|[-*+](?=[ \\t])|\\d+[.)](?=[ \\t]))*';
+const CODE_FENCE = new RegExp(
+  `^${CONTAINER_PREFIX}(\`{3,}|~{3,})[^\\n]*(?:\\n[\\s\\S]*?(?:\\n${CONTAINER_PREFIX}\\1[\`~]*[ \\t]*(?=\\n|$)|$)|$)`,
+  'gm',
+);
+const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const CODE_SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)/g;
 
-/** `src` with fenced code and code spans blanked out (same length), so tags in code are not paired. */
+/**
+ * `src` with fenced code (also inside lists and quotes), HTML comments and code spans blanked
+ * out (same length, so offsets hold), so tag-like text in them is not paired.
+ */
 function maskCode(src: string): string {
-  const blank = (code: string) => code.replace(/[^\n]/g, ' ');
-  return src.replace(CODE_FENCE, blank).replace(CODE_SPAN, blank);
+  const blank = (text: string) => text.replace(/[^\n]/g, ' ');
+  return src.replace(CODE_FENCE, blank).replace(HTML_COMMENT, blank).replace(CODE_SPAN, blank);
 }
 
 /**
