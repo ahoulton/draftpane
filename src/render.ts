@@ -39,6 +39,7 @@ interface MathRenderEnv {
   slots: string[];
   macros: Record<string, string>;
   unclosedFromBySrc: Map<string, Map<number, number>>;
+  lastCloseTagBySrc: Map<string, Map<string, number>>;
 }
 
 function isEscaped(src: string, index: number): boolean {
@@ -289,6 +290,63 @@ markdown.block.ruler.before('fence', 'math_block', mathBlock, {
   alt: ['paragraph', 'reference', 'blockquote', 'list'],
 });
 markdown.inline.ruler.after('escape', 'math_inline', mathInline);
+
+/** HTML void elements: they never take a closing tag, so they always count as HTML. */
+const VOID_ELEMENTS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr',
+]);
+
+/** An opening tag at the start of the input: its name and whether it ends in `/>`. */
+const OPEN_TAG =
+  /^<([A-Za-z][A-Za-z0-9-]*)(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*(\/?)>/;
+
+/** Offset of the last `</name>` in `src`, or -1. Cached per source so each tag name is scanned once. */
+function lastCloseTag(src: string, name: string, env: MathRenderEnv | undefined): number {
+  let byName = env?.lastCloseTagBySrc?.get(src);
+  const cached = byName?.get(name);
+  if (cached !== undefined) return cached;
+  let last = -1;
+  for (const match of src.matchAll(new RegExp(`</${name}\\s*>`, 'gi'))) last = match.index;
+  if (env?.lastCloseTagBySrc) {
+    if (!byName) env.lastCloseTagBySrc.set(src, (byName = new Map()));
+    byName.set(name, last);
+  }
+  return last;
+}
+
+/**
+ * True when `src` has an opening tag at `pos` that is never closed later on, such as a stray
+ * `<one>` in prose. Those are shown as text: as raw HTML, DOMPurify would drop the unknown tag
+ * and an HTML block would take the lines after it out of Markdown. Void and `/>` tags, closing
+ * tags, comments and anything that is not an opening tag are left to markdown-it.
+ */
+function isUnclosedOpenTag(src: string, pos: number, env: MathRenderEnv | undefined): boolean {
+  const match = OPEN_TAG.exec(src.slice(pos));
+  if (!match || match[2] === '/') return false;
+  const name = match[1]!.toLowerCase();
+  if (VOID_ELEMENTS.has(name)) return false;
+  return lastCloseTag(src, name, env) < pos + match[0].length;
+}
+
+/** The function markdown-it registered for rule `name`, so it can be wrapped. */
+function builtinRule<Fn>(ruler: { __rules__: Array<{ name: string; fn: Fn }> }, name: string): Fn {
+  const rule = ruler.__rules__.find((entry) => entry.name === name);
+  if (!rule) throw new Error(`markdown-it has no "${name}" rule`);
+  return rule.fn;
+}
+
+const htmlBlock = builtinRule(markdown.block.ruler, 'html_block');
+markdown.block.ruler.at('html_block', (state, startLine, endLine, silent) => {
+  const pos = state.bMarks[startLine]! + state.tShift[startLine]!;
+  if (isUnclosedOpenTag(state.src, pos, state.env as MathRenderEnv | undefined)) return false;
+  return htmlBlock(state, startLine, endLine, silent);
+});
+
+const htmlInline = builtinRule(markdown.inline.ruler, 'html_inline');
+markdown.inline.ruler.at('html_inline', (state, silent) => {
+  if (isUnclosedOpenTag(state.src, state.pos, state.env as MathRenderEnv | undefined)) return false;
+  return htmlInline(state, silent);
+});
 markdown.core.ruler.push('task_lists', taskLists);
 
 markdown.renderer.rules.math_block = (tokens, idx, _options, env) =>
@@ -317,6 +375,7 @@ export async function renderMarkdown(source: string): Promise<string> {
     slots: [],
     macros: {},
     unclosedFromBySrc: new Map(),
+    lastCloseTagBySrc: new Map(),
   };
   const tokens = markdown.parse(source, env);
   if (!katex && containsMath(tokens)) {
