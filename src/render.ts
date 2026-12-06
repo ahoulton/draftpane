@@ -39,7 +39,6 @@ interface MathRenderEnv {
   slots: string[];
   macros: Record<string, string>;
   unclosedFromBySrc: Map<string, Map<number, number>>;
-  closedOpenTagsBySrc: Map<string, Set<number>>;
 }
 
 function isEscaped(src: string, index: number): boolean {
@@ -298,88 +297,96 @@ const VOID_ELEMENTS = new Set([
 
 const TAG_NAME = '[A-Za-z][A-Za-z0-9-]*';
 const TAG_ATTRIBUTES = `(?:\\s+[^\\s"'>/=]+(?:\\s*=\\s*(?:[^\\s"'=<>\`]+|'[^']*'|"[^"]*"))?)*\\s*`;
-/** An opening tag exactly at `lastIndex`: its name and whether it ends in `/>`. */
-const OPEN_TAG_AT = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>`, 'y');
-/** Every opening (name, `/>`) or closing (name) tag in a source. */
+/** Every opening (name, `/>`) or closing (name) tag in a piece of raw HTML. */
 const ANY_TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>|</(${TAG_NAME})\\s*>`, 'g');
-
-/** Blockquote and list markers that may precede a fence line inside a container. */
-const CONTAINER_PREFIX = '(?:[ \\t>]|[-*+](?=[ \\t])|\\d+[.)](?=[ \\t]))*';
-const CODE_FENCE = new RegExp(
-  `^${CONTAINER_PREFIX}(\`{3,}|~{3,})[^\\n]*(?:\\n[\\s\\S]*?(?:\\n${CONTAINER_PREFIX}\\1[\`~]*[ \\t]*(?=\\n|$)|$)|$)`,
-  'gm',
-);
 const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
-const CODE_SPAN = /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)/g;
 
-/**
- * `src` with fenced code (also inside lists and quotes), HTML comments and code spans blanked
- * out (same length, so offsets hold), so tag-like text in them is not paired.
- */
-function maskCode(src: string): string {
-  const blank = (text: string) => text.replace(/[^\n]/g, ' ');
-  return src.replace(CODE_FENCE, blank).replace(HTML_COMMENT, blank).replace(CODE_SPAN, blank);
+interface TagOccurrence {
+  token: Token;
+  /** True for the first tag of an `html_block`, which decides whether the block is HTML at all. */
+  leading: boolean;
+}
+
+/** All `html_block` and `html_inline` tokens in document order. */
+function htmlTokens(tokens: Token[], found: Token[] = []): Token[] {
+  for (const token of tokens) {
+    if (token.type === 'html_block' || token.type === 'html_inline') found.push(token);
+    if (token.children) htmlTokens(token.children, found);
+  }
+  return found;
 }
 
 /**
- * Offsets of the opening tags in `src` that a later closing tag closes. One pass pairs each
- * `</name>` with the nearest still-open `<name>` before it, so a stray `<x>` stays unclosed even
- * when a separate `<x>...</x>` follows it. Cached per source, as markdown-it asks once per tag.
+ * The opening tags that nothing later closes, found among the HTML markdown-it itself parsed.
+ * That already leaves out code, fences, comments and escaped text, so a `</x>` in any of them
+ * can never close an `<x>`. Each `</name>` pairs with the nearest still-open `<name>` before it.
  */
-function closedOpenTags(src: string, env: MathRenderEnv | undefined): Set<number> {
-  const cached = env?.closedOpenTagsBySrc?.get(src);
-  if (cached) return cached;
-  const closed = new Set<number>();
-  const open = new Map<string, number[]>();
-  for (const match of maskCode(src).matchAll(ANY_TAG)) {
-    const [, openName, selfClosing, closeName] = match;
-    if (openName !== undefined) {
-      const name = openName.toLowerCase();
-      if (selfClosing === '/' || VOID_ELEMENTS.has(name)) continue;
-      let stack = open.get(name);
-      if (!stack) open.set(name, (stack = []));
-      stack.push(match.index);
-    } else {
-      const opener = open.get(closeName!.toLowerCase())?.pop();
-      if (opener !== undefined) closed.add(opener);
+function unclosedOpeners(tokens: Token[]): TagOccurrence[] {
+  const open = new Map<string, TagOccurrence[]>();
+  for (const token of htmlTokens(tokens)) {
+    const html = token.content.replace(HTML_COMMENT, (comment) => ' '.repeat(comment.length));
+    let first = true;
+    for (const match of html.matchAll(ANY_TAG)) {
+      const [, openName, selfClosing, closeName] = match;
+      const leading = first && match.index === html.length - html.trimStart().length;
+      first = false;
+      if (openName !== undefined) {
+        const name = openName.toLowerCase();
+        if (selfClosing === '/' || VOID_ELEMENTS.has(name)) continue;
+        let stack = open.get(name);
+        if (!stack) open.set(name, (stack = []));
+        stack.push({ token, leading: token.type === 'html_block' && leading });
+      } else {
+        open.get(closeName!.toLowerCase())?.pop();
+      }
     }
   }
-  env?.closedOpenTagsBySrc?.set(src, closed);
-  return closed;
+  return [...open.values()].flat();
 }
 
 /**
- * True when `src` has an opening tag at `pos` that nothing later closes, such as a stray
- * `<one>` in prose. Those are shown as text: as raw HTML, DOMPurify would drop the unknown tag
- * and an HTML block would take the lines after it out of Markdown. Void and `/>` tags, closing
- * tags, comments and anything that is not an opening tag are left to markdown-it.
+ * Tag-like text with no closing tag later on, such as a stray `<one>`, is shown as text. As raw
+ * HTML, DOMPurify would drop the unknown tag, and an HTML block would also take the lines after
+ * it out of Markdown. Runs after the inline rule so it sees exactly what markdown-it parsed as
+ * HTML. Void and `/>` tags, closing tags and comments are left alone.
  */
-function isUnclosedOpenTag(src: string, pos: number, env: MathRenderEnv | undefined): boolean {
-  OPEN_TAG_AT.lastIndex = pos;
-  const match = OPEN_TAG_AT.exec(src);
-  if (!match || match[2] === '/' || VOID_ELEMENTS.has(match[1]!.toLowerCase())) return false;
-  return !closedOpenTags(src, env).has(pos);
+function unclosedTagsAsText(state: StateCore): void {
+  // An HTML block that opens with an unclosed tag becomes a paragraph, so its text is parsed as
+  // Markdown again; its tags are then judged one by one as inline HTML below.
+  const blocks = new Set(unclosedOpeners(state.tokens).filter((tag) => tag.leading).map((tag) => tag.token));
+  if (blocks.size > 0) {
+    const tokens: Token[] = [];
+    for (const token of state.tokens) {
+      if (!blocks.has(token)) {
+        tokens.push(token);
+        continue;
+      }
+      const open = new state.Token('paragraph_open', 'p', 1);
+      open.block = true;
+      open.map = token.map;
+      open.level = token.level;
+      const inline = new state.Token('inline', '', 0);
+      inline.block = true;
+      inline.map = token.map;
+      inline.level = token.level + 1;
+      inline.content = token.content.trim();
+      inline.children = [];
+      state.md.inline.parse(inline.content, state.md, state.env, inline.children);
+      const close = new state.Token('paragraph_close', 'p', -1);
+      close.block = true;
+      close.level = token.level;
+      tokens.push(open, inline, close);
+    }
+    state.tokens = tokens;
+  }
+
+  for (const { token } of unclosedOpeners(state.tokens)) {
+    if (token.type !== 'html_inline') continue;
+    token.type = 'text';
+  }
 }
 
-/** The function markdown-it registered for rule `name`, so it can be wrapped. */
-function builtinRule<Fn>(ruler: { __rules__: Array<{ name: string; fn: Fn }> }, name: string): Fn {
-  const rule = ruler.__rules__.find((entry) => entry.name === name);
-  if (!rule) throw new Error(`markdown-it has no "${name}" rule`);
-  return rule.fn;
-}
-
-const htmlBlock = builtinRule(markdown.block.ruler, 'html_block');
-markdown.block.ruler.at('html_block', (state, startLine, endLine, silent) => {
-  const pos = state.bMarks[startLine]! + state.tShift[startLine]!;
-  if (isUnclosedOpenTag(state.src, pos, state.env as MathRenderEnv | undefined)) return false;
-  return htmlBlock(state, startLine, endLine, silent);
-});
-
-const htmlInline = builtinRule(markdown.inline.ruler, 'html_inline');
-markdown.inline.ruler.at('html_inline', (state, silent) => {
-  if (isUnclosedOpenTag(state.src, state.pos, state.env as MathRenderEnv | undefined)) return false;
-  return htmlInline(state, silent);
-});
+markdown.core.ruler.after('inline', 'unclosed_tags', unclosedTagsAsText);
 markdown.core.ruler.push('task_lists', taskLists);
 
 markdown.renderer.rules.math_block = (tokens, idx, _options, env) =>
@@ -408,7 +415,6 @@ export async function renderMarkdown(source: string): Promise<string> {
     slots: [],
     macros: {},
     unclosedFromBySrc: new Map(),
-    closedOpenTagsBySrc: new Map(),
   };
   const tokens = markdown.parse(source, env);
   if (!katex && containsMath(tokens)) {

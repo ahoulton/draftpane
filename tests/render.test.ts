@@ -177,6 +177,17 @@ describe('renderMarkdown', () => {
       }
     });
 
+    it('ignores escaped tags and mismatched fence closers when pairing', async () => {
+      expect(await renderMarkdown('<span>text \\<span></span>')).toBe('<p><span>text &lt;span&gt;</span></p>\n');
+      expect(await renderMarkdown('<x>\n\n```\n```~\n</x>\n```')).toContain('&lt;x&gt;');
+    });
+
+    it('treats an own-line unclosed tag followed by Markdown as text, even inside a list', async () => {
+      const html = await renderMarkdown('- <note>\n  **bold**');
+      expect(html).toContain('&lt;note&gt;');
+      expect(html).toContain('<strong>bold</strong>');
+    });
+
     it('pairs nested tags of the same name', async () => {
       expect(await renderMarkdown('a <span>b <span>c</span> d</span> e')).toContain('<span>b <span>c</span> d</span>');
     });
