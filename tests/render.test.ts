@@ -150,6 +150,21 @@ describe('renderMarkdown', () => {
       expect(html).toContain('then &lt;x&gt; later');
     });
 
+    it('keeps a stray tag as text when a separate matching pair follows it', async () => {
+      const html = await renderMarkdown('<x>\n\nlater <x>a</x>');
+      expect(html).toContain('<p>&lt;x&gt;</p>');
+      const inline = await renderMarkdown('a <b> stray and <b>bold</b>');
+      expect(inline).toContain('a &lt;b&gt; stray and <b>bold</b>');
+    });
+
+    it('pairs nested tags of the same name', async () => {
+      expect(await renderMarkdown('a <span>b <span>c</span> d</span> e')).toContain('<span>b <span>c</span> d</span>');
+    });
+
+    it('treats param as a void element', async () => {
+      expect(await renderMarkdown('a <param name="x"> b')).not.toContain('&lt;param');
+    });
+
     it('keeps closed HTML blocks, including ones closed in a later paragraph', async () => {
       expect(await renderMarkdown('<div>\n\n**x**\n\n</div>')).toBe('<div>\n<p><strong>x</strong></p>\n</div>');
       const details = await renderMarkdown('<details>\n<summary>More</summary>\n\nBody\n\n</details>');
@@ -186,6 +201,14 @@ describe('renderMarkdown', () => {
       const html = await renderMarkdown(source);
       expect(performance.now() - started).toBeLessThan(2000);
       expect(html).toContain('&lt;tag49&gt; line 1999');
+    });
+
+    it('indexes tags once per source even with many distinct names', async () => {
+      const source = Array.from({ length: 5000 }, (_, i) => `<name${i}>`).join('\n');
+      const started = performance.now();
+      const html = await renderMarkdown(source);
+      expect(performance.now() - started).toBeLessThan(2000);
+      expect(html).toContain('&lt;name4999&gt;');
     });
   });
 });

@@ -39,7 +39,7 @@ interface MathRenderEnv {
   slots: string[];
   macros: Record<string, string>;
   unclosedFromBySrc: Map<string, Map<number, number>>;
-  lastCloseTagBySrc: Map<string, Map<string, number>>;
+  closedOpenTagsBySrc: Map<string, Set<number>>;
 }
 
 function isEscaped(src: string, index: number): boolean {
@@ -293,39 +293,54 @@ markdown.inline.ruler.after('escape', 'math_inline', mathInline);
 
 /** HTML void elements: they never take a closing tag, so they always count as HTML. */
 const VOID_ELEMENTS = new Set([
-  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr',
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
 ]);
 
-/** An opening tag at the start of the input: its name and whether it ends in `/>`. */
-const OPEN_TAG =
-  /^<([A-Za-z][A-Za-z0-9-]*)(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*(\/?)>/;
+const TAG_NAME = '[A-Za-z][A-Za-z0-9-]*';
+const TAG_ATTRIBUTES = `(?:\\s+[^\\s"'>/=]+(?:\\s*=\\s*(?:[^\\s"'=<>\`]+|'[^']*'|"[^"]*"))?)*\\s*`;
+/** An opening tag exactly at `lastIndex`: its name and whether it ends in `/>`. */
+const OPEN_TAG_AT = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>`, 'y');
+/** Every opening (name, `/>`) or closing (name) tag in a source. */
+const ANY_TAG = new RegExp(`<(${TAG_NAME})${TAG_ATTRIBUTES}(/?)>|</(${TAG_NAME})\\s*>`, 'g');
 
-/** Offset of the last `</name>` in `src`, or -1. Cached per source so each tag name is scanned once. */
-function lastCloseTag(src: string, name: string, env: MathRenderEnv | undefined): number {
-  let byName = env?.lastCloseTagBySrc?.get(src);
-  const cached = byName?.get(name);
-  if (cached !== undefined) return cached;
-  let last = -1;
-  for (const match of src.matchAll(new RegExp(`</${name}\\s*>`, 'gi'))) last = match.index;
-  if (env?.lastCloseTagBySrc) {
-    if (!byName) env.lastCloseTagBySrc.set(src, (byName = new Map()));
-    byName.set(name, last);
+/**
+ * Offsets of the opening tags in `src` that a later closing tag closes. One pass pairs each
+ * `</name>` with the nearest still-open `<name>` before it, so a stray `<x>` stays unclosed even
+ * when a separate `<x>...</x>` follows it. Cached per source, as markdown-it asks once per tag.
+ */
+function closedOpenTags(src: string, env: MathRenderEnv | undefined): Set<number> {
+  const cached = env?.closedOpenTagsBySrc?.get(src);
+  if (cached) return cached;
+  const closed = new Set<number>();
+  const open = new Map<string, number[]>();
+  for (const match of src.matchAll(ANY_TAG)) {
+    const [, openName, selfClosing, closeName] = match;
+    if (openName !== undefined) {
+      const name = openName.toLowerCase();
+      if (selfClosing === '/' || VOID_ELEMENTS.has(name)) continue;
+      let stack = open.get(name);
+      if (!stack) open.set(name, (stack = []));
+      stack.push(match.index);
+    } else {
+      const opener = open.get(closeName!.toLowerCase())?.pop();
+      if (opener !== undefined) closed.add(opener);
+    }
   }
-  return last;
+  env?.closedOpenTagsBySrc?.set(src, closed);
+  return closed;
 }
 
 /**
- * True when `src` has an opening tag at `pos` that is never closed later on, such as a stray
+ * True when `src` has an opening tag at `pos` that nothing later closes, such as a stray
  * `<one>` in prose. Those are shown as text: as raw HTML, DOMPurify would drop the unknown tag
  * and an HTML block would take the lines after it out of Markdown. Void and `/>` tags, closing
  * tags, comments and anything that is not an opening tag are left to markdown-it.
  */
 function isUnclosedOpenTag(src: string, pos: number, env: MathRenderEnv | undefined): boolean {
-  const match = OPEN_TAG.exec(src.slice(pos));
-  if (!match || match[2] === '/') return false;
-  const name = match[1]!.toLowerCase();
-  if (VOID_ELEMENTS.has(name)) return false;
-  return lastCloseTag(src, name, env) < pos + match[0].length;
+  OPEN_TAG_AT.lastIndex = pos;
+  const match = OPEN_TAG_AT.exec(src);
+  if (!match || match[2] === '/' || VOID_ELEMENTS.has(match[1]!.toLowerCase())) return false;
+  return !closedOpenTags(src, env).has(pos);
 }
 
 /** The function markdown-it registered for rule `name`, so it can be wrapped. */
@@ -375,7 +390,7 @@ export async function renderMarkdown(source: string): Promise<string> {
     slots: [],
     macros: {},
     unclosedFromBySrc: new Map(),
-    lastCloseTagBySrc: new Map(),
+    closedOpenTagsBySrc: new Map(),
   };
   const tokens = markdown.parse(source, env);
   if (!katex && containsMath(tokens)) {
