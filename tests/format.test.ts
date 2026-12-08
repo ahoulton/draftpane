@@ -128,6 +128,20 @@ describe('review fixes, round two', () => {
   });
 });
 
+describe('review fixes, round three', () => {
+  it('formats blocks without a blank line separately and skips their prefixes', () => {
+    const doc = '# Head\ntext\n- item';
+    const r = apply('bold', doc, 0, doc.length);
+    expect(r.text).toBe('# **Head**\n**text**\n- **item**');
+    expect(apply('bold', r.text, r.from, r.to).text).toBe(doc);
+  });
+  it('leaves code blocks alone', () => {
+    const doc = '```\n# c\n```';
+    expect(apply('heading1', doc, 6).text).toBe(doc);
+    expect(apply('bold', 'a\n```\nb\n```', 0, 11).text).toBe('**a**\n```\nb\n```');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');

@@ -71,30 +71,40 @@ function trimRange(state: EditorView['state'], range: SelectionRange): { from: n
 
 type Result = ReturnType<Dispatcher>;
 
+const LINE_PREFIX = /^\s*(?:>\s?)*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)?(?:#{1,6}\s+)?/;
+
+/** Whether a position sits inside a fenced or indented code block, whose text is literal. */
+function inCodeBlock(state: EditorView['state'], pos: number): boolean {
+  const tree = ensureSyntaxTree(state, state.doc.length, 100);
+  for (let node = tree?.resolveInner(pos, 1) ?? null; node; node = node.parent) {
+    if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true;
+  }
+  return false;
+}
+
 /**
- * Applies an inline edit to each paragraph of a selection separately: markers cannot pair across a
- * blank line, so `**one\n\ntwo**` would render as literal asterisks.
+ * Applies an inline edit to each line of a multi-line selection separately, inside the line's
+ * block markers. Markers cannot pair across Markdown blocks (blank lines, headings, list items),
+ * and a line's own `# `, `- ` or `> ` prefix is not text to format. Lines in code blocks are skipped.
  */
-function perParagraph(state: EditorView['state'], range: SelectionRange, apply: (from: number, to: number) => Result): Result {
-  const text = state.sliceDoc(range.from, range.to);
+function perLine(state: EditorView['state'], range: SelectionRange, apply: (from: number, to: number) => Result): Result {
+  if (range.empty) return apply(range.from, range.to);
   const parts: { from: number; to: number }[] = [];
-  let start = 0;
-  for (const m of [...text.matchAll(/\n[ \t]*\n/g), { index: text.length, 0: '' }]) {
-    const piece = text.slice(start, m.index);
-    const trimmed = piece.trim();
-    if (trimmed) {
-      const lead = piece.length - piece.trimStart().length;
-      parts.push({ from: range.from + start + lead, to: range.from + start + lead + trimmed.length });
-    }
-    start = m.index + m[0].length;
+  const first = state.doc.lineAt(range.from).number;
+  const last = state.doc.lineAt(range.to).number;
+  for (let n = first; n <= last; n++) {
+    const line = state.doc.line(n);
+    if (inCodeBlock(state, line.from) && first !== last) continue;
+    const prefix = LINE_PREFIX.exec(line.text)![0];
+    let end = line.to;
+    if (/#{1,6}\s+$/.test(prefix)) end -= /\s+#+\s*$/.exec(line.text.slice(prefix.length))?.[0].length ?? 0;
+    const piece = trimRange(state, EditorSelection.range(Math.max(range.from, line.from + prefix.length), Math.min(range.to, end)));
+    if (piece.from < piece.to) parts.push(piece);
   }
-  if (parts.length <= 1) {
-    const only = parts[0] ?? trimRange(state, range);
-    return apply(only.from, only.to);
-  }
-  const changes = parts.flatMap((part) => [apply(part.from, part.to).changes]);
-  const set = state.changes(changes);
-  // The result includes the markers so repeating the shortcut sees each paragraph as already wrapped.
+  if (parts.length === 0) return { changes: [], range };
+  if (parts.length === 1) return apply(parts[0]!.from, parts[0]!.to);
+  const set = state.changes(parts.map((part) => apply(part.from, part.to).changes));
+  // The result includes the markers so repeating the shortcut sees each line as already wrapped.
   return { changes: set, range: EditorSelection.range(set.mapPos(parts[0]!.from, -1), set.mapPos(parts[parts.length - 1]!.to, 1)) };
 }
 
@@ -104,7 +114,7 @@ function perParagraph(state: EditorView['state'], range: SelectionRange, apply: 
  * and combine as `***text***`.
  */
 function toggleInline(view: EditorView, open: string, close: string = open): boolean {
-  return runPerRange(view, (state, range) => perParagraph(state, range, (from, to) => {
+  return runPerRange(view, (state, range) => perLine(state, range, (from, to) => {
     const inside = state.sliceDoc(from, to);
     const before = state.sliceDoc(Math.max(0, from - open.length * 4), from);
     const after = state.sliceDoc(to, to + close.length * 4);
@@ -181,7 +191,7 @@ function hasRunOfLength(text: string, ch: string, n: number): boolean {
  * text, and content that starts or ends with a backtick is padded with a space, as CommonMark requires.
  */
 function toggleCode(view: EditorView): boolean {
-  return runPerRange(view, (state, range) => perParagraph(state, range, (from, to) => {
+  return runPerRange(view, (state, range) => perLine(state, range, (from, to) => {
     const inside = state.sliceDoc(from, to);
 
     const wrapped = /^(`+)( ?)([\s\S]*?)\2\1$/.exec(inside);
@@ -286,8 +296,10 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
     for (let n = first; n <= last; n++) lineNumbers.add(n);
   }
   const lines = [...lineNumbers].sort((a, b) => a - b).map((n) => state.doc.line(n));
-  const content = lines.filter((line) => line.text.trim() !== '');
-  const targets = content.length > 0 ? content : lines;
+  const prose = lines.filter((line) => !inCodeBlock(state, line.from));
+  if (prose.length === 0) return true;
+  const content = prose.filter((line) => line.text.trim() !== '');
+  const targets = content.length > 0 ? content : prose;
   const indentOf = (text: string): number => text.length - text.trimStart().length;
   const allHave = targets.every((line) => format.has(line.text.slice(indentOf(line.text))));
 
