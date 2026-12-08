@@ -227,6 +227,43 @@ describe('review fixes, round seven', () => {
   });
 });
 
+describe('review fixes, round eight', () => {
+  it('starts a quote on a blank line', () => {
+    expect(apply('quote', '', 0).text).toBe('> ');
+    expect(apply('quote', 'a\n\nb', 2).text).toBe('a\n> \nb');
+  });
+  it('never inserts underline tags inside an HTML tag', () => {
+    const doc = '<a href="x">link</a>';
+    expect(apply('underline', doc, 3, 7).text).toBe(doc);
+    expect(apply('underline', doc, 5).text).toBe(doc);
+  });
+  it('removes underline from a caret or selection inside the span', () => {
+    expect(apply('underline', '<u>word</u>', 5).text).toBe('word');
+    expect(apply('underline', 'a <u>word</u> b', 5, 8).text).toBe('a word b');
+    expect(apply('underline', '<U>word</U>', 6).text).toBe('word');
+  });
+});
+
+describe('audit: literal text and blocks', () => {
+  it('keeps a quote spanning blank lines as one quote', () => {
+    const doc = 'a\n\nb';
+    const on = apply('quote', doc, 0, doc.length);
+    expect(on.text).toBe('> a\n>\n> b');
+    expect(apply('quote', on.text, 0, on.text.length).text).toBe(doc);
+  });
+  it('never edits literal text in code blocks or code spans', () => {
+    for (const doc of ['```\n`x`\n```', '```\n****\n```', '```\n<u></u>\n```', '    `x`']) {
+      for (const id of ['bold', 'italic', 'underline', 'strikethrough', 'code', 'link'] as const) {
+        const caret = doc.indexOf('x') > 0 ? doc.indexOf('x') : doc.indexOf('**') + 2 || 6;
+        expect(apply(id, doc, Math.min(caret, doc.length)).text).toBe(doc);
+      }
+    }
+  });
+  it('removes an empty backtick pair around a cursor', () => {
+    expect(apply('code', 'a `` b', 3).text).toBe('a  b');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');

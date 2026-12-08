@@ -103,6 +103,12 @@ const INLINE_BLOCKERS = new Set([
   ...BLOCK_BLOCKERS, 'InlineCode', 'CodeText', 'CodeMark', 'URL', 'LinkTitle', 'LinkLabel', 'Image', 'Autolink', 'HTMLTag', 'Comment', 'Escape', 'Entity',
 ]);
 
+/** Whether `pos` is inside a code block, code span, HTML block or comment, where text is literal and must never be edited. */
+function inCodeLike(state: State, pos: number): boolean {
+  const literal = new Set(['FencedCode', 'CodeBlock', 'InlineCode', 'HTMLBlock', 'CommentBlock', 'Comment']);
+  return [-1, 1].some((side) => ancestors(state, pos, side as -1 | 1).some((node) => literal.has(node.name)));
+}
+
 /** Whether an inline marker may be inserted at `pos`: plain paragraph or ATX heading text only. */
 function inlineSafeAt(state: State, pos: number, side: -1 | 1, allowTags = false): boolean {
   const chain = ancestors(state, pos, side);
@@ -173,21 +179,45 @@ function removeMarkers(from: number, to: number, openLen: number, inside: boolea
 
 /** Toggles a literal marker pair (underline) around the target, or inserts an empty pair at a cursor. */
 function toggleLiteral(view: EditorView, open: string, close: string): boolean {
-  return runPerRange(view, (state, range) => {
-    if (range.empty && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + close.length) === close) {
+  return runPerRange(view, (state, range, claim) => {
+    // A cursor or selection between an opening and closing tag in the same paragraph removes both tags.
+    const block = ancestors(state, range.from, 1).find((node) => TEXT_BLOCK.test(node.name));
+    if (block && block.from <= range.from && range.to <= block.to) {
+      const text = state.sliceDoc(block.from, block.to).toLowerCase();
+      const start = range.from - block.from;
+      const end = range.to - block.from;
+      const o = start >= open.length ? text.lastIndexOf(open, start - open.length) : -1;
+      const c = text.indexOf(close, end);
+      if (
+        o >= 0 && c >= 0 &&
+        !text.slice(o + open.length, start).includes(close) && !text.slice(end, c).includes(open) &&
+        !text.slice(start, end).includes(open) && !text.slice(start, end).includes(close) &&
+        inlineSafeAt(state, block.from + o, 1, true) && inlineSafeAt(state, block.from + c, 1, true)
+      ) {
+        if (!claim(`Tags:${block.from + o}`)) return noop(range);
+        const set = state.changes([
+          { from: block.from + o, to: block.from + o + open.length },
+          { from: block.from + c, to: block.from + c + close.length },
+        ]);
+        return { changes: set, range: EditorSelection.range(set.mapPos(range.from, 1), set.mapPos(range.to, -1)) };
+      }
+    }
+    if (range.empty && !inCodeLike(state, range.from) && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + close.length) === close) {
       return removeMarkers(range.from, range.to, open.length, false, close.length);
     }
-    const target = inlineTarget(state, range, true);
-    if (!target) return noop(range);
-    const { from, to } = target;
-    const inside = state.sliceDoc(from, to);
-    if (inside.length >= open.length + close.length && inside.startsWith(open) && inside.endsWith(close)) {
-      return removeMarkers(from, to, open.length, true, close.length);
+    // Removing existing tags may touch HTML tags; adding new ones never may.
+    const existing = inCodeLike(state, range.from) ? null : inlineTarget(state, range, true);
+    if (existing) {
+      const inside = state.sliceDoc(existing.from, existing.to);
+      if (inside.length >= open.length + close.length && inside.startsWith(open) && inside.endsWith(close)) {
+        return removeMarkers(existing.from, existing.to, open.length, true, close.length);
+      }
+      if (state.sliceDoc(Math.max(0, existing.from - open.length), existing.from) === open && state.sliceDoc(existing.to, existing.to + close.length) === close) {
+        return removeMarkers(existing.from, existing.to, open.length, false, close.length);
+      }
     }
-    if (state.sliceDoc(Math.max(0, from - open.length), from) === open && state.sliceDoc(to, to + close.length) === close) {
-      return removeMarkers(from, to, open.length, false, close.length);
-    }
-    return addMarkers(from, to, open, close);
+    const target = inlineTarget(state, range);
+    return target ? addMarkers(target.from, target.to, open, close) : noop(range);
   });
 }
 
@@ -199,7 +229,7 @@ function toggleNode(view: EditorView, nodeName: 'Emphasis' | 'StrongEmphasis' | 
   const markName = nodeName === 'Strikethrough' ? 'StrikethroughMark' : 'EmphasisMark';
   return runPerRange(view, (state, range, claim) => {
     // An empty pair like `****` parses as a rule, not emphasis, so a cursor between the markers is recognised literally first.
-    if (range.empty && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + open.length) === open) {
+    if (range.empty && !inCodeLike(state, range.from) && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + open.length) === open) {
       return removeMarkers(range.from, range.to, open.length, false);
     }
     const target = inlineTarget(state, range);
@@ -238,10 +268,6 @@ function maxRun(text: string): number {
   return max;
 }
 
-function hasRunOfLength(text: string, n: number): boolean {
-  return [...text.matchAll(/`+/g)].some((m) => m[0].length === n);
-}
-
 /**
  * Toggles an inline code span. The delimiter is one backtick longer than the longest run in the
  * text, and content that starts or ends with a backtick is padded with a space, as CommonMark requires.
@@ -266,20 +292,15 @@ function toggleCode(view: EditorView): boolean {
       ]);
       return { changes: set, range: EditorSelection.range(set.mapPos(range.from, 1), set.mapPos(range.to, -1)) };
     }
-    const { from, to } = range.empty ? range : trimRange(state, range);
-    if (!range.empty && from >= to) return noop(range);
-    const inside = state.sliceDoc(from, to);
-    const wrapped = /^(`+)( ?)([\s\S]*?)\2\1$/.exec(inside);
-    if (wrapped && !range.empty && !hasRunOfLength(wrapped[3]!, wrapped[1]!.length) && inside.length > 2 * wrapped[1]!.length) {
-      return removeMarkers(from, to, wrapped[1]!.length + wrapped[2]!.length, true);
-    }
-    const open = /(`+)( ?)$/.exec(state.sliceDoc(Math.max(0, from - 64), from));
-    const close = /^( ?)(`+)/.exec(state.sliceDoc(to, to + 64));
-    if (open && close && open[1]!.length === close[2]!.length && open[2]!.length === close[1]!.length && !hasRunOfLength(inside, open[1]!.length)) {
-      return removeMarkers(from, to, open[0].length, false, close[0].length);
+    if (range.empty && !inCodeLike(state, range.from)) {
+      // An empty pair of equal backtick runs around the cursor is removed literally.
+      const open = /(`+)$/.exec(state.sliceDoc(Math.max(0, range.from - 64), range.from));
+      const close = /^(`+)/.exec(state.sliceDoc(range.from, range.from + 64));
+      if (open && close && open[1]!.length === close[1]!.length) return removeMarkers(range.from, range.to, open[1]!.length, false);
     }
     const target = inlineTarget(state, range);
     if (!target) return noop(range);
+    const inside = state.sliceDoc(target.from, target.to);
     const delimiter = '`'.repeat(maxRun(inside) + 1);
     const pad = inside.startsWith('`') || inside.endsWith('`') ? ' ' : '';
     return addMarkers(target.from, target.to, delimiter + pad, pad + delimiter);
@@ -349,8 +370,8 @@ interface LineFormat {
   owned: RegExp;
   /** Prefixes this format cannot be combined with; a line carrying one is left alone. */
   conflicts: RegExp;
-  /** Builds the prefix for the n-th (0-based) non-blank line. */
-  prefix: (index: number) => string;
+  /** Builds the prefix for the n-th (0-based) line; `blank` is true for an empty line. */
+  prefix: (index: number, blank: boolean) => string;
   /** Whether a line already carries exactly this format (used to toggle it off). */
   has: (rest: string) => boolean;
 }
@@ -374,7 +395,7 @@ function lineFormat(id: string): LineFormat {
     case 'taskList':
       return { owned: LIST_PREFIX, conflicts: HEADING_OR_QUOTE, prefix: () => '- [ ] ', has: (rest) => /^[-*+]\s+\[[ xX]\]\s+/.test(rest) };
     case 'quote':
-      return { owned: /^>\s?/, conflicts: /^$/, prefix: () => '> ', has: (rest) => rest.startsWith('>') };
+      return { owned: /^>\s?/, conflicts: /(?!)/, prefix: (_i, blank) => (blank ? '>' : '> '), has: (rest) => rest.startsWith('>') };
     default:
       return heading(Number(id.slice(-1)));
   }
@@ -382,7 +403,8 @@ function lineFormat(id: string): LineFormat {
 
 /** Whether a line is a plain paragraph line, an ATX heading line, or blank, the only lines line formatting touches. */
 function lineSupported(state: State, line: { from: number; to: number; text: string }): boolean {
-  if (line.text.trim() === '') return !ancestors(state, line.from, 1).some((node) => BLOCK_BLOCKERS.has(node.name));
+  // Blank lines and lines holding only quote markers carry no text.
+  if (/^\s*(?:>\s*)*$/.test(line.text)) return !ancestors(state, line.from, 1).some((node) => BLOCK_BLOCKERS.has(node.name));
   for (const node of ancestors(state, line.to, -1)) {
     if (TEXT_BLOCK.test(node.name)) return true;
     if (BLOCK_BLOCKERS.has(node.name)) return false;
@@ -403,7 +425,8 @@ function toggleLines(view: EditorView, id: FormatId): boolean {
   }
   const lines = [...lineNumbers].sort((a, b) => a - b).map((n) => state.doc.line(n));
   const content = lines.filter((line) => line.text.trim() !== '');
-  const targets = content.length > 0 ? content : lines;
+  // A quote spanning blank lines stays one quote, so the blank lines between its text lines are quoted too.
+  const targets = id === 'quote' && content.length > 1 ? lines.slice(lines.indexOf(content[0]!), lines.indexOf(content[content.length - 1]!) + 1) : content.length > 0 ? content : lines;
   const indentOf = (text: string): number => text.length - text.trimStart().length;
   const restOf = (text: string): string => text.slice(indentOf(text));
 
@@ -417,7 +440,7 @@ function toggleLines(view: EditorView, id: FormatId): boolean {
     const indent = indentOf(line.text);
     const rest = line.text.slice(indent);
     const owned = format.owned.exec(rest)?.[0] ?? '';
-    changes.push({ from: line.from + indent, to: line.from + indent + owned.length, insert: allHave ? '' : format.prefix(index) });
+    changes.push({ from: line.from + indent, to: line.from + indent + owned.length, insert: allHave ? '' : format.prefix(index, targets.length > 1 && rest.trim() === '') });
     if (id.startsWith('heading') && owned) {
       // An ATX heading may carry closing hashes (`## Title ##`); they go with the opening ones.
       const closing = /\s+#+\s*$/.exec(rest.slice(owned.length));
