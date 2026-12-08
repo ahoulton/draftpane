@@ -244,6 +244,26 @@ describe('review fixes, round eight', () => {
   });
 });
 
+describe('audit: literal text and blocks', () => {
+  it('keeps a quote spanning blank lines as one quote', () => {
+    const doc = 'a\n\nb';
+    const on = apply('quote', doc, 0, doc.length);
+    expect(on.text).toBe('> a\n>\n> b');
+    expect(apply('quote', on.text, 0, on.text.length).text).toBe(doc);
+  });
+  it('never edits literal text in code blocks or code spans', () => {
+    for (const doc of ['```\n`x`\n```', '```\n****\n```', '```\n<u></u>\n```', '    `x`']) {
+      for (const id of ['bold', 'italic', 'underline', 'strikethrough', 'code', 'link'] as const) {
+        const caret = doc.indexOf('x') > 0 ? doc.indexOf('x') : doc.indexOf('**') + 2 || 6;
+        expect(apply(id, doc, Math.min(caret, doc.length)).text).toBe(doc);
+      }
+    }
+  });
+  it('removes an empty backtick pair around a cursor', () => {
+    expect(apply('code', 'a `` b', 3).text).toBe('a  b');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');
