@@ -1,4 +1,5 @@
 import { EditorSelection, type ChangeSpec, type SelectionRange, type TransactionSpec } from '@codemirror/state';
+import { ensureSyntaxTree } from '@codemirror/language';
 import type { EditorView, KeyBinding } from '@codemirror/view';
 
 /**
@@ -68,14 +69,42 @@ function trimRange(state: EditorView['state'], range: SelectionRange): { from: n
   return { from, to };
 }
 
+type Result = ReturnType<Dispatcher>;
+
+/**
+ * Applies an inline edit to each paragraph of a selection separately: markers cannot pair across a
+ * blank line, so `**one\n\ntwo**` would render as literal asterisks.
+ */
+function perParagraph(state: EditorView['state'], range: SelectionRange, apply: (from: number, to: number) => Result): Result {
+  const text = state.sliceDoc(range.from, range.to);
+  const parts: { from: number; to: number }[] = [];
+  let start = 0;
+  for (const m of [...text.matchAll(/\n[ \t]*\n/g), { index: text.length, 0: '' }]) {
+    const piece = text.slice(start, m.index);
+    const trimmed = piece.trim();
+    if (trimmed) {
+      const lead = piece.length - piece.trimStart().length;
+      parts.push({ from: range.from + start + lead, to: range.from + start + lead + trimmed.length });
+    }
+    start = m.index + m[0].length;
+  }
+  if (parts.length <= 1) {
+    const only = parts[0] ?? trimRange(state, range);
+    return apply(only.from, only.to);
+  }
+  const changes = parts.flatMap((part) => [apply(part.from, part.to).changes]);
+  const set = state.changes(changes);
+  // The result includes the markers so repeating the shortcut sees each paragraph as already wrapped.
+  return { changes: set, range: EditorSelection.range(set.mapPos(parts[0]!.from, -1), set.mapPos(parts[parts.length - 1]!.to, 1)) };
+}
+
 /**
  * Toggles an inline marker around each selection (or inserts an empty pair at a cursor).
  * `*` markers count runs of asterisks, so italic (`*`) and bold (`**`) toggle independently
  * and combine as `***text***`.
  */
 function toggleInline(view: EditorView, open: string, close: string = open): boolean {
-  return runPerRange(view, (state, range) => {
-    const { from, to } = trimRange(state, range);
+  return runPerRange(view, (state, range) => perParagraph(state, range, (from, to) => {
     const inside = state.sliceDoc(from, to);
     const before = state.sliceDoc(Math.max(0, from - open.length * 4), from);
     const after = state.sliceDoc(to, to + close.length * 4);
@@ -103,7 +132,7 @@ function toggleInline(view: EditorView, open: string, close: string = open): boo
       return removeMarkers(from, to, open.length, false, close.length);
     }
     return addMarkers(from, to, open, close);
-  });
+  }));
 }
 
 function addMarkers(from: number, to: number, open: string, close: string): ReturnType<Dispatcher> {
@@ -152,8 +181,7 @@ function hasRunOfLength(text: string, ch: string, n: number): boolean {
  * text, and content that starts or ends with a backtick is padded with a space, as CommonMark requires.
  */
 function toggleCode(view: EditorView): boolean {
-  return runPerRange(view, (state, range) => {
-    const { from, to } = trimRange(state, range);
+  return runPerRange(view, (state, range) => perParagraph(state, range, (from, to) => {
     const inside = state.sliceDoc(from, to);
 
     const wrapped = /^(`+)( ?)([\s\S]*?)\2\1$/.exec(inside);
@@ -170,31 +198,38 @@ function toggleCode(view: EditorView): boolean {
     const delimiter = '`'.repeat(maxRun(inside, '`') + 1);
     const pad = inside.startsWith('`') || inside.endsWith('`') ? ' ' : '';
     return addMarkers(from, to, delimiter + pad, pad + delimiter);
-  });
+  }));
 }
 
 const URL_LIKE = /^(?:https?:\/\/|mailto:)\S+$/i;
-const MD_LINK = /^\[([^\]\n]*)\]\([^)\n]*\)$/;
+
+/** The inline `[label](url)` link containing the selection (strictly inside it for a cursor), found from the syntax tree. */
+function enclosingLink(state: EditorView['state'], range: SelectionRange): { from: number; to: number; label: string } | null {
+  const tree = ensureSyntaxTree(state, state.doc.length, 100);
+  if (!tree) return null;
+  for (let node: { name: string; from: number; to: number; parent: unknown } | null = tree.resolveInner(range.from, 1); node; ) {
+    if (node.name === 'Link') {
+      const link = node as ReturnType<typeof tree.resolveInner>;
+      const inside = range.empty ? range.from > link.from && range.to < link.to : range.from >= link.from && range.to <= link.to;
+      const marks: { from: number; to: number }[] = [];
+      for (let child = link.firstChild; child; child = child.nextSibling) if (child.name === 'LinkMark') marks.push(child);
+      // Four marks means `[…](…)`; reference links like `[a][b]` are left alone.
+      if (inside && marks.length === 4 && state.sliceDoc(marks[2]!.from, marks[2]!.to) === '(') {
+        return { from: link.from, to: link.to, label: state.sliceDoc(marks[0]!.to, marks[1]!.from) };
+      }
+    }
+    node = (node.parent as typeof node) ?? null;
+  }
+  return null;
+}
 
 function insertLink(view: EditorView): boolean {
   return runPerRange(view, (state, range) => {
     const { from, to } = trimRange(state, range);
     const text = state.sliceDoc(from, to);
-    if (range.empty) {
-      // A cursor inside `[label](url)` removes that link, so the shortcut toggles from where it left the caret.
-      const line = state.doc.lineAt(range.head);
-      for (const m of line.text.matchAll(/\[([^\]\n]*)\]\([^)\n]*\)/g)) {
-        const start = line.from + m.index;
-        const end = start + m[0].length;
-        if (range.head >= start && range.head <= end) {
-          return { changes: { from: start, to: end, insert: m[1]! }, range: EditorSelection.cursor(start + m[1]!.length) };
-        }
-      }
-    }
-    const existing = MD_LINK.exec(text);
-    if (existing) {
-      const label = existing[1]!;
-      return { changes: { from, to, insert: label }, range: EditorSelection.range(from, from + label.length) };
+    const link = enclosingLink(state, range);
+    if (link) {
+      return { changes: { from: link.from, to: link.to, insert: link.label }, range: EditorSelection.range(link.from, link.from + link.label.length) };
     }
     if (URL_LIKE.test(text)) {
       // A pasted URL becomes the target; the cursor lands in the empty label.
@@ -262,7 +297,7 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
     const rest = line.text.slice(indent);
     const owned = format.owned.exec(rest)?.[0] ?? '';
     changes.push({ from: line.from + indent, to: line.from + indent + owned.length, insert: allHave ? '' : format.prefix(index) });
-    if (id.startsWith('heading')) {
+    if (id.startsWith('heading') && owned) {
       // An ATX heading may carry closing hashes (`## Title ##`); they go with the opening ones.
       const closing = /\s+#+\s*$/.exec(rest.slice(owned.length));
       if (closing) changes.push({ from: line.to - closing[0].length, to: line.to });
