@@ -53,4 +53,14 @@ describe('formatting toolbar', () => {
     expect(document.activeElement).not.toBe(first);
     expect(host.contains(document.activeElement)).toBe(true);
   });
+
+  it('leaves Home and End to the heading select', () => {
+    const { host } = setup();
+    const select = host.querySelector('select')!;
+    select.focus();
+    const event = new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true });
+    select.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(select);
+  });
 });

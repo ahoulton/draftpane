@@ -102,7 +102,8 @@ export function createToolbar(host: HTMLElement, getView: () => EditorView): { s
     }
   });
   host.addEventListener('keydown', (event) => {
-    if (event.target instanceof HTMLSelectElement && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
+    // A focused select keeps its own vertical and Home/End navigation through its options.
+    if (event.target instanceof HTMLSelectElement && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
     if (!keys.includes(event.key)) return;
     const list = focusable();

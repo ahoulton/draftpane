@@ -1,10 +1,11 @@
 import { EditorSelection, EditorState } from '@codemirror/state';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
 import { FORMAT_COMMANDS, runFormat, shortcutLabel, type FormatId } from '../src/format';
 
 function setup(doc: string, anchor: number, head = anchor): EditorView {
-  return new EditorView({ state: EditorState.create({ doc, selection: EditorSelection.single(anchor, head) }) });
+  return new EditorView({ state: EditorState.create({ doc, selection: EditorSelection.single(anchor, head), extensions: [markdown({ base: markdownLanguage })] }) });
 }
 function apply(id: FormatId, doc: string, anchor: number, head = anchor): { text: string; from: number; to: number } {
   const view = setup(doc, anchor, head);
@@ -74,6 +75,56 @@ describe('links', () => {
   });
   it('unwraps an existing link', () => {
     expect(apply('link', '[site](https://a.dev)', 0, 21).text).toBe('site');
+  });
+});
+
+describe('review fixes', () => {
+  it('toggles a link off from the caret it leaves behind', () => {
+    const on = apply('link', 'a label', 2, 7);
+    expect(on.text).toBe('a [label]()');
+    expect(apply('link', on.text, on.from).text).toBe('a label');
+  });
+  it('removes closing hashes with the heading', () => {
+    expect(apply('heading2', '## Title ##', 3).text).toBe('Title');
+    expect(apply('heading1', '## Title ##', 3).text).toBe('# Title');
+  });
+  it('uses a longer code delimiter around backticks', () => {
+    const on = apply('code', 'a`b', 0, 3);
+    expect(on.text).toBe('``a`b``');
+    expect(apply('code', on.text, on.from, on.to).text).toBe('a`b');
+  });
+  it('pads code that starts or ends with a backtick and toggles it back', () => {
+    const on = apply('code', '`x', 0, 2);
+    expect(on.text).toBe('`` `x ``');
+    expect(apply('code', on.text, on.from, on.to).text).toBe('`x');
+  });
+  it('removes a code span around the cursor or selection', () => {
+    expect(apply('code', '`x`', 1, 2).text).toBe('x');
+    expect(apply('code', '``', 1).text).toBe('');
+  });
+});
+
+describe('review fixes, round two', () => {
+  it('unwraps links whose destination has balanced parentheses', () => {
+    const doc = '[site](https://example.com/a_(b))';
+    expect(apply('link', doc, 0, doc.length).text).toBe('site');
+  });
+  it('does not unwrap when the cursor only touches the link', () => {
+    expect(apply('link', '[a](u)', 0).text).toBe('[]()[a](u)');
+    expect(apply('link', '[a](u)', 6).text).toBe('[a](u)[]()');
+  });
+  it('unwraps when only the label is selected', () => {
+    expect(apply('link', '[site](https://a.dev)', 1, 5).text).toBe('site');
+  });
+  it('formats each paragraph of a multi-paragraph selection', () => {
+    const doc = 'one\n\ntwo';
+    const r = apply('bold', doc, 0, doc.length);
+    expect(r.text).toBe('**one**\n\n**two**');
+    expect(apply('bold', r.text, r.from, r.to).text).toBe(doc);
+  });
+  it('keeps trailing hashes on a plain line when adding a heading', () => {
+    expect(apply('heading1', 'Title ##', 0).text).toBe('# Title ##');
+    expect(apply('heading1', '# Title ##', 3).text).toBe('Title');
   });
 });
 
