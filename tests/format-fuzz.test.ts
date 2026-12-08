@@ -13,6 +13,28 @@ const INLINE: FormatId[] = ['bold', 'italic', 'underline', 'strikethrough', 'cod
 const LINE = FORMAT_COMMANDS.map((c) => c.id).filter((id) => !INLINE.includes(id));
 
 describe('format fuzz', () => {
+  it('never throws with several cursors or selections', () => {
+    for (const wrap of WRAPS) {
+      for (const word of ['word', 'two words']) {
+        const doc = wrap.replace('%', word);
+        const at = doc.indexOf(word);
+        if (at < 0) continue;
+        const sets = [
+          [EditorSelection.cursor(at + 1), EditorSelection.cursor(at + 2)],
+          [EditorSelection.range(at, at + 2), EditorSelection.range(at + 2, at + word.length)],
+          [EditorSelection.cursor(0), EditorSelection.cursor(doc.length)],
+        ];
+        for (const ranges of sets) {
+          for (const { id } of FORMAT_COMMANDS) {
+            const view = new EditorView({ state: EditorState.create({ doc, selection: EditorSelection.create(ranges), extensions: [markdown({ base: markdownLanguage }), EditorState.allowMultipleSelections.of(true)] }) });
+            expect(() => runFormat(view, id), `${id} on ${JSON.stringify(doc)}`).not.toThrow();
+            view.destroy();
+          }
+        }
+      }
+    }
+  }, 120_000);
+
   it('never throws, never leaves the selection outside the document, and no-ops stay no-ops', () => {
     let runs = 0;
     for (const wrap of WRAPS) {

@@ -62,10 +62,15 @@ function noop(range: SelectionRange): Result {
   return { changes: [], range };
 }
 
-function runPerRange(view: EditorView, fn: (state: State, range: SelectionRange) => Result): boolean {
+/** Lets only the first of several cursors in the same syntax node edit it, so their edits never overlap. */
+type Claim = (key: string) => boolean;
+
+function runPerRange(view: EditorView, fn: (state: State, range: SelectionRange, claim: Claim) => Result): boolean {
   if (!editable(view)) return false;
+  const claimed = new Set<string>();
+  const claim: Claim = (key) => (claimed.has(key) ? false : (claimed.add(key), true));
   const spec: TransactionSpec = {
-    ...view.state.changeByRange((range) => fn(view.state, range)),
+    ...view.state.changeByRange((range) => fn(view.state, range, claim)),
     scrollIntoView: true,
     userEvent: 'input.format',
   };
@@ -192,7 +197,7 @@ function toggleLiteral(view: EditorView, open: string, close: string): boolean {
  */
 function toggleNode(view: EditorView, nodeName: 'Emphasis' | 'StrongEmphasis' | 'Strikethrough', open: string): boolean {
   const markName = nodeName === 'Strikethrough' ? 'StrikethroughMark' : 'EmphasisMark';
-  return runPerRange(view, (state, range) => {
+  return runPerRange(view, (state, range, claim) => {
     // An empty pair like `****` parses as a rule, not emphasis, so a cursor between the markers is recognised literally first.
     if (range.empty && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + open.length) === open) {
       return removeMarkers(range.from, range.to, open.length, false);
@@ -205,6 +210,7 @@ function toggleNode(view: EditorView, nodeName: 'Emphasis' | 'StrongEmphasis' | 
       const marks: { from: number; to: number }[] = [];
       for (let child = node.firstChild; child; child = child.nextSibling) if (child.name === markName) marks.push({ from: child.from, to: child.to });
       if (marks.length < 2) continue;
+      if (!claim(`${nodeName}:${node.from}`)) return noop(range);
       const first = marks[0]!;
       const last = marks[marks.length - 1]!;
       // A selection covering only part of the content splits the node (`**w**or**d**`); a cursor or a full cover unwraps it.
@@ -242,7 +248,24 @@ function hasRunOfLength(text: string, n: number): boolean {
  * Unlike the other inline commands it may also act inside an existing code span, to remove it.
  */
 function toggleCode(view: EditorView): boolean {
-  return runPerRange(view, (state, range) => {
+  return runPerRange(view, (state, range, claim) => {
+    // A cursor or selection inside an existing code span removes that span.
+    for (const node of ancestors(state, range.from, 1)) {
+      if (node.name !== 'InlineCode' || node.from > range.from || node.to < range.to) continue;
+      const marks: { from: number; to: number }[] = [];
+      for (let child = node.firstChild; child; child = child.nextSibling) if (child.name === 'CodeMark') marks.push({ from: child.from, to: child.to });
+      if (marks.length !== 2) return noop(range);
+      if (!claim(`InlineCode:${node.from}`)) return noop(range);
+      const [open, close] = marks as [{ from: number; to: number }, { from: number; to: number }];
+      const content = state.sliceDoc(open.to, close.from);
+      // CommonMark drops one space on each side when both are present and the content is not all spaces.
+      const padded = content.length > 1 && content.startsWith(' ') && content.endsWith(' ') && content.trim() !== '';
+      const set = state.changes([
+        { from: open.from, to: open.to + (padded ? 1 : 0) },
+        { from: close.from - (padded ? 1 : 0), to: close.to },
+      ]);
+      return { changes: set, range: EditorSelection.range(set.mapPos(range.from, 1), set.mapPos(range.to, -1)) };
+    }
     const { from, to } = range.empty ? range : trimRange(state, range);
     if (!range.empty && from >= to) return noop(range);
     const inside = state.sliceDoc(from, to);
@@ -300,9 +323,10 @@ function enclosingLink(state: State, range: SelectionRange): { from: number; to:
 }
 
 function insertLink(view: EditorView): boolean {
-  return runPerRange(view, (state, range) => {
+  return runPerRange(view, (state, range, claim) => {
     const link = enclosingLink(state, range);
     if (link) {
+      if (!claim(`Link:${link.from}`)) return noop(range);
       return { changes: { from: link.from, to: link.to, insert: link.label }, range: EditorSelection.range(link.from, link.from + link.label.length) };
     }
     const target = inlineTarget(state, range);
