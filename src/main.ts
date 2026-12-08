@@ -47,6 +47,7 @@ import {
 } from './files';
 import { ancestorFolders, folderRows, type FolderRow } from './folder-tree';
 import { createInstallController } from './pwa';
+import { createToolbar } from './toolbar';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
 
 interface DraftDoc {
@@ -92,6 +93,7 @@ const MATH_FIT_MARGIN = 0.995;
 const store = new DraftStore(localStorage);
 const settings: Settings = loadSettings(localStorage);
 const editor = new MarkdownEditor(byId('editor'), onDocChange);
+const toolbar = createToolbar(byId('format-toolbar'), () => editor.view);
 
 let doc: Doc = { kind: 'draft', id: store.active.id };
 let currentMode: Mode = 'write';
@@ -674,6 +676,7 @@ function applyMode(): void {
   preview.hidden = !formattedVisible;
   byId('editor').hidden = formattedVisible;
   editor.present({ raw: currentView === 'raw', readOnly: currentMode === 'read' });
+  toolbar.setEnabled(currentMode === 'write');
   if (formattedVisible) void refreshPreview();
   updateEditorWidth();
   if (currentMode === 'write') editor.focus();

@@ -223,6 +223,66 @@ body {
   outline-offset: 1px;
 }
 
+/* ── Formatting toolbar ────────────────────────────────────────────────────── */
+
+.format-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  overflow-x: auto;
+}
+
+.toolbar-button {
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 28px;
+  padding: 0 6px;
+}
+
+.toolbar-button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.toolbar-button:hover {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.toolbar-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.toolbar-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 6px;
+  background: var(--border);
+}
+
 /* ── Canvas ────────────────────────────────────────────────────────────────── */
 
 .canvas {
@@ -1061,6 +1121,10 @@ body {
 
   .file-name {
     max-width: 44vw;
+  }
+
+  .format-toolbar {
+    padding: 6px 12px;
   }
 
   .editor-host,
