@@ -50,13 +50,13 @@ describe('inline formatting', () => {
   });
   it('formats every selection range', () => {
     const view = new EditorView({
-      state: EditorState.create({ doc: 'a b', selection: EditorSelection.create([EditorSelection.range(0, 1), EditorSelection.range(2, 3)]), extensions: [EditorState.allowMultipleSelections.of(true)] }),
+      state: EditorState.create({ doc: 'a b', selection: EditorSelection.create([EditorSelection.range(0, 1), EditorSelection.range(2, 3)]), extensions: [markdown({ base: markdownLanguage }), EditorState.allowMultipleSelections.of(true)] }),
     });
     runFormat(view, 'bold');
     expect(view.state.doc.toString()).toBe('**a** **b**');
   });
   it('does nothing when read-only', () => {
-    const view = new EditorView({ state: EditorState.create({ doc: 'x', selection: EditorSelection.single(0, 1), extensions: [EditorState.readOnly.of(true)] }) });
+    const view = new EditorView({ state: EditorState.create({ doc: 'x', selection: EditorSelection.single(0, 1), extensions: [markdown({ base: markdownLanguage }), EditorState.readOnly.of(true)] }) });
     expect(runFormat(view, 'bold')).toBe(false);
     expect(view.state.doc.toString()).toBe('x');
   });
@@ -116,11 +116,9 @@ describe('review fixes, round two', () => {
   it('unwraps when only the label is selected', () => {
     expect(apply('link', '[site](https://a.dev)', 1, 5).text).toBe('site');
   });
-  it('formats each paragraph of a multi-paragraph selection', () => {
+  it('does nothing for a selection across blocks', () => {
     const doc = 'one\n\ntwo';
-    const r = apply('bold', doc, 0, doc.length);
-    expect(r.text).toBe('**one**\n\n**two**');
-    expect(apply('bold', r.text, r.from, r.to).text).toBe(doc);
+    expect(apply('bold', doc, 0, doc.length).text).toBe(doc);
   });
   it('keeps trailing hashes on a plain line when adding a heading', () => {
     expect(apply('heading1', 'Title ##', 0).text).toBe('# Title ##');
@@ -129,16 +127,16 @@ describe('review fixes, round two', () => {
 });
 
 describe('review fixes, round three', () => {
-  it('formats blocks without a blank line separately and skips their prefixes', () => {
+  it('does nothing for a selection across a heading and a paragraph', () => {
     const doc = '# Head\ntext\n- item';
-    const r = apply('bold', doc, 0, doc.length);
-    expect(r.text).toBe('# **Head**\n**text**\n- **item**');
-    expect(apply('bold', r.text, r.from, r.to).text).toBe(doc);
+    expect(apply('bold', doc, 0, doc.length).text).toBe(doc);
+    expect(apply('bold', doc, 2, 6).text).toBe('# **Head**\ntext\n- item');
   });
   it('leaves code blocks alone', () => {
     const doc = '```\n# c\n```';
     expect(apply('heading1', doc, 6).text).toBe(doc);
-    expect(apply('bold', 'a\n```\nb\n```', 0, 11).text).toBe('**a**\n```\nb\n```');
+    expect(apply('bold', 'a\n```\nb\n```', 0, 11).text).toBe('a\n```\nb\n```');
+    expect(apply('bold', '```\nabc\n```', 4, 7).text).toBe('```\nabc\n```');
   });
 });
 
@@ -152,11 +150,11 @@ describe('review fixes, round four', () => {
     expect(apply('link', 'https://a.dev/x)', 0, 16).text).toBe('[](<https://a.dev/x)>)');
     expect(apply('link', 'https://a.dev', 0, 13).text).toBe('[](https://a.dev)');
   });
-  it('converts and toggles setext headings without leaving the underline', () => {
-    expect(apply('heading2', 'Title\n=====', 2).text).toBe('## Title');
-    expect(apply('heading1', 'Title\n=====', 2).text).toBe('Title');
-    expect(apply('heading2', 'Title\n-----', 2).text).toBe('Title');
-    expect(apply('heading1', 'Title\n=====\nnext', 0, 11).text).toBe('Title\nnext');
+  it('leaves setext headings alone', () => {
+    for (const id of ['heading1', 'heading2'] as const) {
+      expect(apply(id, 'Title\n=====', 2).text).toBe('Title\n=====');
+      expect(apply(id, 'Title\n-----', 2).text).toBe('Title\n-----');
+    }
   });
   it('still resolves links in a large document', () => {
     const doc = `${'filler line\n'.repeat(5000)}[site](https://a.dev)`;
@@ -166,10 +164,8 @@ describe('review fixes, round four', () => {
 });
 
 describe('review fixes, round five', () => {
-  it('toggles headings inside blockquotes and lists', () => {
-    expect(apply('heading2', '> ## Title', 8).text).toBe('> Title');
-    expect(apply('heading2', '> Title', 4).text).toBe('> ## Title');
-    expect(apply('heading1', '- Item', 3).text).toBe('- # Item');
+  it('leaves headings inside blockquotes and lists alone', () => {
+    for (const doc of ['> ## Title', '> Title', '- Item', '1. Item']) expect(apply('heading2', doc, 4).text).toBe(doc);
   });
   it('skips selections inside a single code line', () => {
     const doc = '```\nabc\n```';

@@ -1,12 +1,13 @@
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { describe, expect, it } from 'vitest';
 import { createToolbar } from '../src/toolbar';
 
 function setup(text = 'word') {
   const host = document.createElement('div');
   document.body.append(host);
-  const view = new EditorView({ state: EditorState.create({ doc: text, selection: { anchor: 0, head: text.length } }), parent: document.body });
+  const view = new EditorView({ state: EditorState.create({ doc: text, selection: { anchor: 0, head: text.length }, extensions: [markdown({ base: markdownLanguage })] }), parent: document.body });
   const toolbar = createToolbar(host, () => view);
   return { host, view, toolbar };
 }
