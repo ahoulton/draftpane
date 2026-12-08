@@ -301,6 +301,8 @@ function toggleCode(view: EditorView): boolean {
     const target = inlineTarget(state, range);
     if (!target) return noop(range);
     const inside = state.sliceDoc(target.from, target.to);
+    // A backtick right outside the selection would merge with the new delimiter into a longer run.
+    if (state.sliceDoc(Math.max(0, target.from - 1), target.from) === '`' || state.sliceDoc(target.to, target.to + 1) === '`') return noop(range);
     const delimiter = '`'.repeat(maxRun(inside) + 1);
     const pad = inside.startsWith('`') || inside.endsWith('`') ? ' ' : '';
     return addMarkers(target.from, target.to, delimiter + pad, pad + delimiter);
@@ -359,6 +361,8 @@ function insertLink(view: EditorView): boolean {
       const dest = /[()<>]/.test(text) ? `<${text.replace(/[<>]/g, encodeURIComponent)}>` : text;
       return { changes: { from, to, insert: `[](${dest})` }, range: EditorSelection.cursor(from + 1) };
     }
+    // A trailing odd backslash would escape the closing bracket.
+    if ((/\\+$/.exec(text)?.[0].length ?? 0) % 2 === 1) return noop(range);
     const insert = `[${escapeBrackets(text)}]()`;
     // The cursor goes between the parentheses so the URL can be typed straight away.
     return { changes: { from, to, insert }, range: EditorSelection.cursor(from + insert.length - 1) };
