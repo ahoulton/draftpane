@@ -112,9 +112,11 @@ export class MarkdownEditor {
   /** The find query and replace-row state carry over when another document is loaded. */
   private readonly findMemory: FindMemory = { options: DEFAULT_FIND_OPTIONS, replaceOpen: false };
 
+  /** `findHost`, if given, is where the find panel floats (see `findReplace`). */
   constructor(
     parent: HTMLElement,
     private readonly onChange: () => void,
+    private readonly findHost?: HTMLElement,
   ) {
     this.view = new EditorView({ parent, state: this.createState('') });
   }
@@ -183,7 +185,7 @@ export class MarkdownEditor {
         Prec.high(keymap.of(formatKeymap())),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         markdown({ base: markdownLanguage, addKeymap: false }),
-        findReplace(this.findMemory),
+        findReplace(this.findMemory, this.findHost),
         EditorView.lineWrapping,
         editorTheme,
         placeholder('Start writing…'),

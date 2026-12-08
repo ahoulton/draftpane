@@ -8,6 +8,7 @@ import {
   type ViewUpdate,
   getPanel,
   keymap,
+  panels,
   showPanel,
 } from '@codemirror/view';
 import type { SearchQuery } from '@codemirror/search';
@@ -306,6 +307,29 @@ const findHighlighter = ViewPlugin.fromClass(
 
 // ── Panel ─────────────────────────────────────────────────────────────────────
 
+/** Space kept between the floating panel and the first text line or a scrolled-to match. */
+export const PANEL_GAP = 8;
+
+interface Box {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/**
+ * How far the floating panel reaches down over the editor's scroll area, plus a gap, or 0
+ * when it does not cover it at all (for example beside the text column on a wide window).
+ * The editor reserves this much at the top of the text and as a scroll margin, so the panel
+ * never hides a match, even the very first line.
+ */
+export function panelOverlap(panel: Box, scroller: Box): number {
+  const empty = panel.bottom <= panel.top || panel.right <= panel.left;
+  const covers =
+    panel.left < scroller.right && panel.right > scroller.left && panel.top < scroller.bottom && panel.bottom > scroller.top;
+  return empty || !covers ? 0 : Math.ceil(panel.bottom - scroller.top) + PANEL_GAP;
+}
+
 const ICONS = {
   chevron: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>',
   up: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" /></svg>',
@@ -358,6 +382,10 @@ export class FindPanel implements Panel {
   private readonly replaceRow: HTMLElement;
   private readonly replaceButton: HTMLButtonElement;
   private readonly replaceAllButton: HTMLButtonElement;
+  /** Height reserved above the text so the floating panel never covers it (`panelOverlap`). */
+  overlap = 0;
+  private resizeObserver: ResizeObserver | null = null;
+  private readonly onWindowResize = (): void => this.measure();
   /** Applies the typed query; delayed in large documents (see `LARGE_DOC`). */
   private readonly typed = debounce(() => this.patch({ search: this.findInput.value }), LARGE_DOC_INPUT_MS);
 
@@ -454,8 +482,39 @@ export class FindPanel implements Panel {
     this.typed.flush();
   }
 
+  mount(): void {
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.measure());
+      this.resizeObserver.observe(this.dom);
+      this.resizeObserver.observe(this.view.scrollDOM);
+    }
+    window.addEventListener('resize', this.onWindowResize);
+    this.measure();
+  }
+
   destroy(): void {
     this.typed.cancel();
+    this.resizeObserver?.disconnect();
+    window.removeEventListener('resize', this.onWindowResize);
+    this.setOverlap(0);
+  }
+
+  /** Re-measures how much of the text area the panel covers (reads in CodeMirror's measure phase). */
+  private measure(): void {
+    this.view.requestMeasure({
+      key: this,
+      read: () => panelOverlap(this.dom.getBoundingClientRect(), this.view.scrollDOM.getBoundingClientRect()),
+      write: (overlap) => this.setOverlap(overlap),
+    });
+  }
+
+  private setOverlap(overlap: number): void {
+    if (overlap === this.overlap) return;
+    this.overlap = overlap;
+    // Reserved as top padding on the text (see styles.css), so the first line starts below the
+    // panel, and as a scroll margin (see `findReplace`), so a match scrolled to does too.
+    if (overlap > 0) this.view.dom.style.setProperty('--find-overlap', `${overlap}px`);
+    else this.view.dom.style.removeProperty('--find-overlap');
   }
 
   private step(direction: 1 | -1): void {
@@ -489,6 +548,7 @@ export class FindPanel implements Panel {
   }
 
   update(update: ViewUpdate): void {
+    if (update.geometryChanged) this.measure();
     const before = findState(update.startState);
     const now = findState(update.state);
     const refreshed = update.transactions.some((tr) => tr.effects.some((e) => e.is(refreshEffect)));
@@ -555,10 +615,19 @@ function panelOf(view: EditorView): FindPanel | null {
   return (getPanel(view, createFindPanel) as FindPanel | null) ?? null;
 }
 
-/** Find and replace for one editor. `memory` carries the query across documents. */
-export function findReplace(memory: FindMemory): Extension {
+/**
+ * Find and replace for one editor. `memory` carries the query across documents. `host`, when
+ * given, is where the panel is placed (DraftPane floats it in the top-right corner of the
+ * canvas); otherwise CodeMirror docks it above the text.
+ */
+export function findReplace(memory: FindMemory, host?: HTMLElement): Extension {
   return [
     findMemory.of(memory),
+    host ? panels({ topContainer: host }) : [],
+    EditorView.scrollMargins.of((view) => {
+      const overlap = panelOf(view)?.overlap ?? 0;
+      return overlap > 0 ? { top: overlap } : null;
+    }),
     findField,
     findHighlighter,
     Prec.high(keymap.of([{ key: 'Escape', run: closeFind }])),

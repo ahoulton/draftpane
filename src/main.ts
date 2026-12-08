@@ -93,7 +93,7 @@ const MATH_FIT_MARGIN = 0.995;
 
 const store = new DraftStore(localStorage);
 const settings: Settings = loadSettings(localStorage);
-const editor = new MarkdownEditor(byId('editor'), onDocChange);
+const editor = new MarkdownEditor(byId('editor'), onDocChange, byId('find-host'));
 const toolbar = createToolbar(byId('format-toolbar'), () => editor.view);
 
 let doc: Doc = { kind: 'draft', id: store.active.id };

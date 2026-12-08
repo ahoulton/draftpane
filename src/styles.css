@@ -362,15 +362,26 @@ body {
 
 /* ── Find and replace panel ────────────────────────────────────────────────── */
 
-/* CodeMirror docks the panel above the scrolling text, so it never covers a match; the bar
-   itself is transparent and the panel sits at its right edge, VS Code style. */
-.editor-host .cm-editor .cm-panels.cm-panels-top {
-  display: flex;
-  justify-content: flex-end;
-  padding-bottom: 8px;
+/* The find panel floats in the top-right corner of the canvas, over the text, VS Code style.
+   While it covers the text column the editor reserves its height (`--find-overlap`, set by
+   `FindPanel`) above the first line and as a scroll margin, so it never hides a match. */
+.find-dock {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 20;
+  max-width: calc(100% - 16px);
+}
+
+.canvas .find-dock .cm-panels.cm-panels-top {
+  position: static;
   border: 0;
   background: transparent;
   color: var(--fg);
+}
+
+.editor-host .cm-editor .cm-content {
+  padding-top: var(--find-overlap, 0px);
 }
 
 .find-panel {
@@ -552,6 +563,10 @@ body {
 }
 
 @media (max-width: 640px) {
+  .find-dock {
+    right: 8px;
+  }
+
   .find-field {
     width: 160px;
   }

@@ -4,7 +4,7 @@ import { history, undo } from '@codemirror/commands';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FIND_OPTIONS } from '../src/find';
 import { MarkdownEditor } from '../src/editor';
-import { FIND_REFRESH_MS, LARGE_DOC, LARGE_DOC_INPUT_MS, closeFind, findReplace, findShortcut, isFindOpen, openFind, stepFind, type FindMemory } from '../src/find-panel';
+import { FIND_REFRESH_MS, LARGE_DOC, LARGE_DOC_INPUT_MS, PANEL_GAP, closeFind, panelOverlap, findReplace, findShortcut, isFindOpen, openFind, stepFind, type FindMemory } from '../src/find-panel';
 
 const views: EditorView[] = [];
 
@@ -272,6 +272,45 @@ describe('MarkdownEditor find', () => {
     vi.advanceTimersByTime(LARGE_DOC_INPUT_MS);
     expect(input().value).toBe('typed');
     expect(isFindOpen(editor.view.state)).toBe(true);
+  });
+});
+
+describe('floating panel', () => {
+  const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
+
+  it('reserves the covered height plus a gap only when the panel covers the text area', () => {
+    const scroller = box(200, 100, 900, 700);
+    expect(panelOverlap(box(600, 90, 1000, 140), scroller)).toBe(40 + PANEL_GAP);
+    expect(panelOverlap(box(600, 90, 1000, 140.2), scroller)).toBe(41 + PANEL_GAP);
+    expect(panelOverlap(box(950, 90, 1300, 140), scroller)).toBe(0);
+    expect(panelOverlap(box(600, 20, 1000, 90), scroller)).toBe(0);
+    expect(panelOverlap(box(0, 0, 0, 0), scroller)).toBe(0);
+  });
+
+  it('places the panel in the host and reserves its overlap above the text and as a scroll margin', async () => {
+    const host = document.createElement('div');
+    const parent = document.createElement('div');
+    document.body.append(parent, host);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({ doc: 'foo', extensions: [findReplace({ options: DEFAULT_FIND_OPTIONS, replaceOpen: false }, host)] }),
+    });
+    views.push(view);
+    const rect = (r: ReturnType<typeof box>) => () => ({ ...r, x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, toJSON: () => r }) as DOMRect;
+    view.scrollDOM.getBoundingClientRect = rect(box(200, 100, 900, 700));
+    openFind(view);
+    const panel = host.querySelector<HTMLElement>('.find-panel')!;
+    expect(panel).not.toBeNull();
+    expect(view.dom.querySelector('.find-panel')).toBeNull();
+    panel.getBoundingClientRect = rect(box(600, 90, 1000, 140));
+    window.dispatchEvent(new Event('resize'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(view.dom.style.getPropertyValue('--find-overlap')).toBe(`${40 + PANEL_GAP}px`);
+    const margins = view.state.facet(EditorView.scrollMargins).map((f) => f(view)).filter(Boolean);
+    expect(margins).toContainEqual({ top: 40 + PANEL_GAP });
+    closeFind(view);
+    expect(view.dom.style.getPropertyValue('--find-overlap')).toBe('');
+    expect(host.querySelector('.find-panel')).toBeNull();
   });
 });
 
