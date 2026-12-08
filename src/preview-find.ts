@@ -80,9 +80,24 @@ class PositionMap {
   }
 }
 
+/**
+ * The app's own placeholders, tracked by identity: a class could also come from the author's
+ * raw HTML, whose text must stay searchable.
+ */
+const placeholders = new WeakSet<Element>();
+
+/** The preview's empty-state message, which find never searches. */
+export function previewPlaceholder(message: string): HTMLElement {
+  const el = document.createElement('p');
+  el.className = 'preview-empty';
+  el.textContent = message;
+  placeholders.add(el);
+  return el;
+}
+
 /** Not rendered at all, so it neither holds text nor separates the text around it. */
 function unrendered(el: Element): boolean {
-  if (SKIPPED_TAGS.has(el.tagName) || el.classList.contains('preview-empty')) return true;
+  if (SKIPPED_TAGS.has(el.tagName) || placeholders.has(el)) return true;
   if (el instanceof HTMLElement && el.hidden) return true;
   // display: none, closed <details> content, ...: browsers' own find skips it too.
   return typeof el.checkVisibility === 'function' && !el.checkVisibility();

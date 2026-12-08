@@ -131,10 +131,14 @@ export function openFind(view: EditorView, replace = false): boolean {
   if (!current) return false;
   const { state } = view;
   const sel = state.selection.main;
-  let options = current.options;
+  // The shared memory is the latest query: the preview's find may have changed it while this
+  // panel was closed (an open panel writes every change to it, so the two then agree).
+  const remembered = state.facet(findMemory)?.options;
+  let options = remembered ?? current.options;
+  const query = remembered && remembered !== current.options ? buildQuery(remembered) : current.query;
   // A selection that is already a match (found with the current query) keeps the query, so a
   // regex is not replaced by the literal text it found.
-  const onMatch = current.query.valid && matchesFor(state, current.query).indexOf(sel.from, sel.to) >= 0;
+  const onMatch = query.valid && matchesFor(state, query).indexOf(sel.from, sel.to) >= 0;
   if (!sel.empty && !onMatch && sel.to - sel.from <= SEED_LIMIT) {
     const text = state.sliceDoc(sel.from, sel.to);
     if (!text.includes('\n')) options = { ...options, search: options.regexp ? escapeRegExp(text) : text };

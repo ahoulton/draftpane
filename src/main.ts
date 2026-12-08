@@ -49,7 +49,7 @@ import { ancestorFolders, folderRows, type FolderRow } from './folder-tree';
 import { createInstallController } from './pwa';
 import { createToolbar } from './toolbar';
 import { findShortcut } from './find-panel';
-import { PreviewFind } from './preview-find';
+import { PreviewFind, previewPlaceholder } from './preview-find';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
 
 interface DraftDoc {
@@ -730,7 +730,7 @@ async function refreshPreview(): Promise<void> {
   const generation = ++previewGeneration;
   const source = editor.text;
   if (source === '') {
-    preview.innerHTML = '<p class="preview-empty">Nothing to read yet.</p>';
+    preview.replaceChildren(previewPlaceholder('Nothing to read yet.'));
     return;
   }
   preview.replaceChildren();

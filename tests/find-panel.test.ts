@@ -152,6 +152,29 @@ describe('find panel', () => {
     expect(mem.options.search).toBe('Line (\\d+)');
   });
 
+  it('opens with a query changed elsewhere (the preview find) while it was closed', () => {
+    const { view, mem, inputs, count } = setup('Line 12 Line 3');
+    openFind(view);
+    closeFind(view);
+    // The preview's find writes straight to the shared memory.
+    mem.options = { ...DEFAULT_FIND_OPTIONS, search: 'Line \\d+', regexp: true };
+    openFind(view);
+    expect(inputs()[0]!.value).toBe('Line \\d+');
+    expect(mem.options).toMatchObject({ search: 'Line \\d+', regexp: true });
+    expect(count()).toBe('2 results');
+    closeFind(view);
+    mem.options = { ...DEFAULT_FIND_OPTIONS, search: '3' };
+    stepFind(view, 1);
+    expect(inputs()[0]!.value).toBe('3');
+  });
+
+  it('keeps a remembered regex when opened on one of its matches', () => {
+    const { view, mem, inputs } = setup('Line 12', { anchor: 0, head: 7 });
+    mem.options = { ...DEFAULT_FIND_OPTIONS, search: 'Line \\d+', regexp: true };
+    openFind(view);
+    expect(inputs()[0]!.value).toBe('Line \\d+');
+  });
+
   it('remembers the query for the next document', () => {
     const first = setup('foo');
     openFind(first.view);

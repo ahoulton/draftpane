@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FIND_OPTIONS } from '../src/find';
 import { FIND_REFRESH_MS, type FindMemory } from '../src/find-panel';
-import { PreviewFind, flatPosition, indexPreview, rangeFor } from '../src/preview-find';
+import { PreviewFind, flatPosition, indexPreview, previewPlaceholder, rangeFor } from '../src/preview-find';
 
 function html(markup: string): HTMLElement {
   const root = document.createElement('article');
@@ -53,8 +53,15 @@ describe('indexPreview', () => {
   });
 
   it('leaves out math, hidden content and the empty-preview placeholder', () => {
-    expect(text('<p>x <span class="katex"><span>mathml</span></span> y</p><p hidden>secret</p><p class="preview-empty">Nothing</p><script>z</script>')).toBe('x \ny\n');
+    expect(text('<p>x <span class="katex"><span>mathml</span></span> y</p><p hidden>secret</p><script>z</script>')).toBe('x \ny\n');
     expect(text('<p>a<span hidden>b</span>c</p>')).toBe('ac\n');
+    const root = html('');
+    root.append(previewPlaceholder('Nothing to read yet.'));
+    expect(indexPreview(root).state.doc.toString()).toBe('');
+  });
+
+  it('searches author content that happens to use the placeholder class', () => {
+    expect(text('<p class="preview-empty">Notes</p>')).toBe('Notes\n');
   });
 
   it('keeps one break per <br>, so blank lines survive', () => {
