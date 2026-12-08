@@ -1,6 +1,7 @@
 import MarkdownIt, { type StateBlock, type StateCore, type StateInline, type Token } from 'markdown-it';
 import deflist from 'markdown-it-deflist';
 import DOMPurify from 'dompurify';
+import { markMath } from './math-mark';
 
 type Katex = (typeof import('katex'))['default'];
 
@@ -274,7 +275,10 @@ function renderKatexSlot(latex: string, displayMode: boolean, env: MathRenderEnv
     trust: false,
   });
   if (displayMode && rendered.includes('<span class="katex-html" aria-hidden="true"></span>')) return '';
-  const id = env.slots.push(rendered) - 1;
+  // Slots are filled in after sanitizing, so the mark cannot come from the document itself.
+  // Invalid LaTeX renders as its source in a katex-error span: visible text, so left unmarked
+  // and searchable.
+  const id = env.slots.push(rendered.startsWith('<span class="katex-error"') ? rendered : markMath(rendered)) - 1;
   return displayMode ? `<div data-dp-math="${env.nonce}-${id}"></div>\n` : `<span data-dp-math="${env.nonce}-${id}"></span>`;
 }
 

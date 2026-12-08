@@ -384,6 +384,19 @@ body {
   padding-top: var(--find-overlap, 0px);
 }
 
+/* Same for the rendered preview: its top padding grows to clear the panel while find is open. */
+.preview {
+  padding-top: max(clamp(24px, 3.5vw, 40px), var(--find-overlap, 0px));
+}
+
+::highlight(draftpane-find) {
+  background-color: color-mix(in srgb, #f59e0b 30%, transparent);
+}
+
+::highlight(draftpane-find-current) {
+  background-color: color-mix(in srgb, #f97316 55%, transparent);
+}
+
 .find-panel {
   display: flex;
   max-width: 100%;

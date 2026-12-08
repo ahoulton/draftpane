@@ -49,6 +49,7 @@ import { ancestorFolders, folderRows, type FolderRow } from './folder-tree';
 import { createInstallController } from './pwa';
 import { createToolbar } from './toolbar';
 import { findShortcut } from './find-panel';
+import { PreviewFind, previewPlaceholder } from './preview-find';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
 
 interface DraftDoc {
@@ -122,6 +123,8 @@ const settingsButton = byId<HTMLButtonElement>('settings-button');
 const settingsPopover = byId<HTMLDivElement>('settings-popover');
 const installBanner = byId('install-banner');
 const preview = byId('preview');
+/** Find in the rendered preview; shares the query with the editor's find. */
+const previewFind = new PreviewFind(preview, byId('preview-find-host'), editor.sharedFindMemory);
 const canvas = byId('canvas');
 
 const installController = createInstallController({
@@ -676,13 +679,20 @@ function applyMode(): void {
   const formattedVisible = currentMode === 'read' && currentView === 'formatted';
   preview.hidden = !formattedVisible;
   byId('editor').hidden = formattedVisible;
-  // The find panel searches the editor; it cannot search the rendered preview.
-  if (formattedVisible) editor.closeFind();
+  const findFocused = editor.findHasFocus() || previewFind.hasFocus();
   editor.present({ raw: currentView === 'raw', readOnly: currentMode === 'read' });
   toolbar.setEnabled(currentMode === 'write');
   if (formattedVisible) void refreshPreview();
   updateEditorWidth();
   if (currentMode === 'write') editor.focus();
+  // An open find panel follows the switch between the editor and the rendered preview.
+  if (formattedVisible && editor.isFindOpen()) {
+    editor.closeFind();
+    previewFind.open({ seed: false, focus: findFocused });
+  } else if (!formattedVisible && previewFind.isOpen) {
+    previewFind.close({ restoreFocus: false });
+    editor.reopenFind(findFocused);
+  }
   for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
     option.setAttribute('aria-checked', option.dataset.mode === currentMode ? 'true' : 'false');
   }
@@ -720,7 +730,7 @@ async function refreshPreview(): Promise<void> {
   const generation = ++previewGeneration;
   const source = editor.text;
   if (source === '') {
-    preview.innerHTML = '<p class="preview-empty">Nothing to read yet.</p>';
+    preview.replaceChildren(previewPlaceholder('Nothing to read yet.'));
     return;
   }
   preview.replaceChildren();
@@ -1320,17 +1330,20 @@ function setupChrome(): void {
     { capture: true },
   );
 
-  // Find shortcuts work wherever focus is, as long as the editor is showing. The rendered
-  // preview (Read + Formatted) is left to the browser's own find, which can search it.
+  // Find shortcuts work wherever focus is. In the rendered preview (Read + Formatted) they
+  // search the page, find only: the replace shortcut opens find there.
   const mac = MOD_KEY === '⌘';
   window.addEventListener(
     'keydown',
     (event) => {
-      if (!preview.hidden || byId<HTMLDialogElement>('confirm-dialog').open) return;
+      if (byId<HTMLDialogElement>('confirm-dialog').open) return;
       const shortcut = findShortcut(event, mac);
       if (!shortcut) return;
       event.preventDefault();
-      if (shortcut === 'find') editor.openFind();
+      if (!preview.hidden) {
+        if (shortcut === 'next' || shortcut === 'previous') previewFind.step(shortcut === 'next' ? 1 : -1);
+        else previewFind.open();
+      } else if (shortcut === 'find') editor.openFind();
       else if (shortcut === 'replace') editor.openFind(true);
       else editor.findStep(shortcut === 'next' ? 1 : -1);
     },

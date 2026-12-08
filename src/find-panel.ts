@@ -13,6 +13,9 @@ import {
 } from '@codemirror/view';
 import type { SearchQuery } from '@codemirror/search';
 import { debounce } from './debounce';
+import { createFindPanelDom, panelOverlap, primaryModifier, renderCount, renderOptions, setInactive, type FindPanelDom } from './find-ui';
+
+export { PANEL_GAP, panelOverlap } from './find-ui';
 import {
   DEFAULT_FIND_OPTIONS,
   SEED_LIMIT,
@@ -21,7 +24,6 @@ import {
   matchStatus,
   matchesFor,
   nearestMatch,
-  regexpError,
   replaceAll,
   replaceOne,
   selectMatch,
@@ -129,10 +131,14 @@ export function openFind(view: EditorView, replace = false): boolean {
   if (!current) return false;
   const { state } = view;
   const sel = state.selection.main;
-  let options = current.options;
+  // The shared memory is the latest query: the preview's find may have changed it while this
+  // panel was closed (an open panel writes every change to it, so the two then agree).
+  const remembered = state.facet(findMemory)?.options;
+  let options = remembered ?? current.options;
+  const query = remembered && remembered !== current.options ? buildQuery(remembered) : current.query;
   // A selection that is already a match (found with the current query) keeps the query, so a
   // regex is not replaced by the literal text it found.
-  const onMatch = current.query.valid && matchesFor(state, current.query).indexOf(sel.from, sel.to) >= 0;
+  const onMatch = query.valid && matchesFor(state, query).indexOf(sel.from, sel.to) >= 0;
   if (!sel.empty && !onMatch && sel.to - sel.from <= SEED_LIMIT) {
     const text = state.sliceDoc(sel.from, sel.to);
     if (!text.includes('\n')) options = { ...options, search: options.regexp ? escapeRegExp(text) : text };
@@ -147,12 +153,15 @@ export function openFind(view: EditorView, replace = false): boolean {
 }
 
 /**
- * Reopens the panel after the editor loads another document (a new `EditorState`), keeping
- * the query and, if it had it, keyboard focus. Does not seed from the selection.
+ * Reopens the panel with the remembered query, after the editor loads another document (a new
+ * `EditorState`) or when leaving the rendered preview, with keyboard focus if asked. Does not
+ * seed from the selection.
  */
 export function restoreFind(view: EditorView, focus: boolean): void {
   if (!findState(view.state) || isFindOpen(view.state)) return;
-  view.dispatch({ effects: openEffect.of(null) });
+  // The query may have changed meanwhile (the preview's find shares the same memory).
+  const options = view.state.facet(findMemory)?.options;
+  view.dispatch({ effects: options ? [openEffect.of(null), optionsEffect.of(options)] : openEffect.of(null) });
   if (focus) panelOf(view)?.focusInput('find');
 }
 
@@ -307,159 +316,43 @@ const findHighlighter = ViewPlugin.fromClass(
 
 // ── Panel ─────────────────────────────────────────────────────────────────────
 
-/** Space kept between the floating panel and the first text line or a scrolled-to match. */
-export const PANEL_GAP = 8;
-
-interface Box {
-  top: number;
-  bottom: number;
-  left: number;
-  right: number;
-}
-
-/**
- * How far the floating panel reaches down over the editor's scroll area, plus a gap, or 0
- * when it does not cover it at all (for example beside the text column on a wide window).
- * The editor reserves this much at the top of the text and as a scroll margin, so the panel
- * never hides a match, even the very first line.
- */
-export function panelOverlap(panel: Box, scroller: Box): number {
-  const empty = panel.bottom <= panel.top || panel.right <= panel.left;
-  const covers =
-    panel.left < scroller.right && panel.right > scroller.left && panel.top < scroller.bottom && panel.bottom > scroller.top;
-  return empty || !covers ? 0 : Math.ceil(panel.bottom - scroller.top) + PANEL_GAP;
-}
-
-const ICONS = {
-  chevron: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>',
-  up: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" /></svg>',
-  down: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4" /></svg>',
-  close: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>',
-};
-
-const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent);
-const MOD = MAC ? '⌘' : 'Ctrl+';
-
-let panelIds = 0;
-
-function button(className: string, label: string, html: string): HTMLButtonElement {
-  const el = document.createElement('button');
-  el.type = 'button';
-  el.className = className;
-  el.title = label;
-  el.setAttribute('aria-label', label.replace(/ \(.*\)$/, ''));
-  el.innerHTML = html;
-  return el;
-}
-
-function input(label: string, placeholder: string): HTMLInputElement {
-  const el = document.createElement('input');
-  el.type = 'text';
-  el.className = 'find-input';
-  el.placeholder = placeholder;
-  el.autocomplete = 'off';
-  el.spellcheck = false;
-  el.setAttribute('aria-label', label);
-  return el;
-}
-
-function setInactive(el: HTMLElement, value: boolean): void {
-  el.setAttribute('aria-disabled', value ? 'true' : 'false');
-}
-
 export class FindPanel implements Panel {
   readonly dom: HTMLElement;
   readonly top = true;
-  private readonly toggleReplace: HTMLButtonElement;
-  private readonly findInput: HTMLInputElement;
-  private readonly replaceInput: HTMLInputElement;
-  private readonly caseButton: HTMLButtonElement;
-  private readonly wordButton: HTMLButtonElement;
-  private readonly regexpButton: HTMLButtonElement;
-  private readonly count: HTMLElement;
-  private readonly prevButton: HTMLButtonElement;
-  private readonly nextButton: HTMLButtonElement;
-  private readonly replaceRow: HTMLElement;
-  private readonly replaceButton: HTMLButtonElement;
-  private readonly replaceAllButton: HTMLButtonElement;
+  private readonly ui: FindPanelDom;
   /** Height reserved above the text so the floating panel never covers it (`panelOverlap`). */
   overlap = 0;
   private resizeObserver: ResizeObserver | null = null;
   private readonly onWindowResize = (): void => this.measure();
   /** Applies the typed query; delayed in large documents (see `LARGE_DOC`). */
-  private readonly typed = debounce(() => this.patch({ search: this.findInput.value }), LARGE_DOC_INPUT_MS);
+  private readonly typed = debounce(() => this.patch({ search: this.ui.findInput.value }), LARGE_DOC_INPUT_MS);
 
   constructor(private readonly view: EditorView) {
-    const id = `find-panel-${++panelIds}`;
-    this.dom = document.createElement('div');
-    this.dom.className = 'find-panel';
-    this.dom.setAttribute('role', 'search');
-    this.dom.setAttribute('aria-label', 'Find and replace');
+    const ui = (this.ui = createFindPanelDom('Find and replace'));
+    this.dom = ui.dom;
 
-    this.toggleReplace = button('find-toggle-replace', `Toggle replace (${MAC ? '⌘⌥F' : 'Ctrl+H'})`, ICONS.chevron);
-    this.toggleReplace.setAttribute('aria-controls', `${id}-replace`);
-
-    this.findInput = input('Find', 'Find');
-    this.count = document.createElement('span');
-    this.count.className = 'find-count';
-    this.count.id = `${id}-count`;
-    this.count.setAttribute('role', 'status');
-    this.findInput.setAttribute('aria-describedby', this.count.id);
-
-    this.caseButton = button('find-option', 'Match case', 'Aa');
-    this.wordButton = button('find-option', 'Match whole word', '<span class="find-word">ab</span>');
-    this.regexpButton = button('find-option', 'Use regular expression', '.*');
-    this.prevButton = button('find-icon', 'Previous match (Shift+Enter)', ICONS.up);
-    this.nextButton = button('find-icon', 'Next match (Enter)', ICONS.down);
-    const closeButton = button('find-icon', 'Close (Escape)', ICONS.close);
-
-    const findBox = document.createElement('div');
-    findBox.className = 'find-field';
-    findBox.append(this.findInput, this.caseButton, this.wordButton, this.regexpButton);
-
-    const findRow = document.createElement('div');
-    findRow.className = 'find-row';
-    findRow.append(findBox, this.count, this.prevButton, this.nextButton, closeButton);
-
-    this.replaceInput = input('Replace', 'Replace');
-    this.replaceButton = button('find-text-button', 'Replace (Enter)', 'Replace');
-    this.replaceAllButton = button('find-text-button', `Replace All (${MOD}${MAC ? '⌥' : 'Alt+'}Enter)`, 'All');
-    this.replaceAllButton.setAttribute('aria-label', 'Replace All');
-    const replaceField = document.createElement('div');
-    replaceField.className = 'find-field';
-    replaceField.append(this.replaceInput);
-    this.replaceRow = document.createElement('div');
-    this.replaceRow.className = 'find-row find-replace-row';
-    this.replaceRow.id = `${id}-replace`;
-    this.replaceRow.append(replaceField, this.replaceButton, this.replaceAllButton);
-
-    const rows = document.createElement('div');
-    rows.className = 'find-rows';
-    rows.append(findRow, this.replaceRow);
-    this.dom.append(this.toggleReplace, rows);
-
-    this.findInput.addEventListener('input', () => {
+    ui.findInput.addEventListener('input', () => {
       if (this.view.state.doc.length > LARGE_DOC) this.typed.schedule();
-      else this.patch({ search: this.findInput.value });
+      else this.patch({ search: ui.findInput.value });
     });
     // Clicks and the panel's own keys first apply a pending query, so they never act on a stale one.
     this.dom.addEventListener('click', () => this.flush(), { capture: true });
-    this.replaceInput.addEventListener('input', () => this.patch({ replace: this.replaceInput.value }));
-    this.caseButton.addEventListener('click', () => this.patch({ caseSensitive: !this.options.caseSensitive }));
-    this.wordButton.addEventListener('click', () => this.patch({ wholeWord: !this.options.wholeWord }));
-    this.regexpButton.addEventListener('click', () => this.patch({ regexp: !this.options.regexp }));
-    this.prevButton.addEventListener('click', () => this.step(-1));
-    this.nextButton.addEventListener('click', () => this.step(1));
-    closeButton.addEventListener('click', () => closeFind(view));
-    this.toggleReplace.addEventListener('click', () => {
+    ui.replaceInput.addEventListener('input', () => this.patch({ replace: ui.replaceInput.value }));
+    ui.caseButton.addEventListener('click', () => this.patch({ caseSensitive: !this.options.caseSensitive }));
+    ui.wordButton.addEventListener('click', () => this.patch({ wholeWord: !this.options.wholeWord }));
+    ui.regexpButton.addEventListener('click', () => this.patch({ regexp: !this.options.regexp }));
+    ui.prevButton.addEventListener('click', () => this.step(-1));
+    ui.nextButton.addEventListener('click', () => this.step(1));
+    ui.closeButton.addEventListener('click', () => closeFind(view));
+    ui.toggleReplace.addEventListener('click', () => {
       const open = !this.state.replaceOpen;
       setReplaceOpen(view, open);
-      if (open) this.replaceInput.focus();
+      if (open) ui.replaceInput.focus();
     });
     // aria-disabled only mirrors the last count; the actions themselves do nothing when
     // there is nothing to do, so a count that is briefly stale after an edit never blocks them.
-    this.replaceButton.addEventListener('click', () => runReplace(view));
-    this.replaceAllButton.addEventListener('click', () => runReplaceAll(view));
+    ui.replaceButton.addEventListener('click', () => runReplace(view));
+    ui.replaceAllButton.addEventListener('click', () => runReplaceAll(view));
     this.dom.addEventListener('keydown', (event) => this.onKeyDown(event));
 
     this.sync(true);
@@ -474,7 +367,7 @@ export class FindPanel implements Panel {
   }
 
   private patch(patch: Partial<FindOptions>): void {
-    applyOptions(this.view, { ...this.options, ...patch, search: this.findInput.value });
+    applyOptions(this.view, { ...this.options, ...patch, search: this.ui.findInput.value });
   }
 
   /** Applies a query that is still waiting for typing to pause. */
@@ -522,7 +415,7 @@ export class FindPanel implements Panel {
   }
 
   focusInput(which: 'find' | 'replace'): void {
-    const target = which === 'replace' && !this.replaceRow.hidden ? this.replaceInput : this.findInput;
+    const target = which === 'replace' && !this.ui.replaceRow.hidden ? this.ui.replaceInput : this.ui.findInput;
     target.focus();
     target.select();
   }
@@ -536,11 +429,11 @@ export class FindPanel implements Panel {
       return;
     }
     if (event.key !== 'Enter') return;
-    const mod = MAC ? event.metaKey : event.ctrlKey;
-    if (event.target === this.findInput && !mod && !event.altKey) {
+    const mod = primaryModifier(event);
+    if (event.target === this.ui.findInput && !mod && !event.altKey) {
       event.preventDefault();
       this.step(event.shiftKey ? -1 : 1);
-    } else if (event.target === this.replaceInput) {
+    } else if (event.target === this.ui.replaceInput) {
       event.preventDefault();
       if (mod && event.altKey && !event.shiftKey) runReplaceAll(this.view);
       else if (!mod && !event.altKey && !event.shiftKey) runReplace(this.view);
@@ -559,51 +452,31 @@ export class FindPanel implements Panel {
   }
 
   private sync(recount: boolean, optionsChanged = true): void {
+    const { ui } = this;
     const { state } = this.view;
     const { options, replaceOpen, query } = this.state;
     // Overwrite the input only when the query changed from outside (opening with a selection);
     // never while a typed query is still waiting to be applied.
-    if (optionsChanged && this.findInput.value !== options.search) {
+    if (optionsChanged && ui.findInput.value !== options.search) {
       this.typed.cancel();
-      this.findInput.value = options.search;
+      ui.findInput.value = options.search;
     }
-    if (this.replaceInput.value !== options.replace) this.replaceInput.value = options.replace;
-    this.caseButton.setAttribute('aria-pressed', String(options.caseSensitive));
-    this.wordButton.setAttribute('aria-pressed', String(options.wholeWord));
-    this.regexpButton.setAttribute('aria-pressed', String(options.regexp));
+    if (ui.replaceInput.value !== options.replace) ui.replaceInput.value = options.replace;
 
     const canReplace = !state.readOnly;
     const showReplace = canReplace && replaceOpen;
-    if (!showReplace && this.replaceRow.contains(document.activeElement)) this.findInput.focus();
-    this.toggleReplace.hidden = !canReplace;
-    this.toggleReplace.setAttribute('aria-expanded', String(showReplace));
-    this.replaceRow.hidden = !showReplace;
+    if (!showReplace && ui.replaceRow.contains(document.activeElement)) ui.findInput.focus();
+    ui.toggleReplace.hidden = !canReplace;
+    ui.toggleReplace.setAttribute('aria-expanded', String(showReplace));
+    ui.replaceRow.hidden = !showReplace;
     this.dom.classList.toggle('find-panel-replacing', showReplace);
 
-    const error = regexpError(options);
-    this.findInput.classList.toggle('find-input-error', error !== null);
-    this.findInput.setAttribute('aria-invalid', String(error !== null));
-    this.findInput.title = error ?? '';
+    const error = renderOptions(ui, options);
     if (!recount) return;
-
-    let text = '';
-    let total = 0;
-    if (error) {
-      text = 'Invalid regex';
-    } else if (query.valid) {
-      const status = matchStatus(state, matchesFor(state, query));
-      total = status.total;
-      const shown = `${status.total}${status.complete ? '' : '+'}`;
-      if (total === 0) text = 'No results';
-      else if (status.current > 0) text = `${status.current} of ${shown}`;
-      else text = `${shown} ${total === 1 && status.complete ? 'result' : 'results'}`;
-    }
-    this.count.textContent = text;
-    this.count.classList.toggle('find-count-empty', total === 0 && options.search !== '');
-    setInactive(this.prevButton, total === 0);
-    setInactive(this.nextButton, total === 0);
-    setInactive(this.replaceButton, total === 0 || !canReplace);
-    setInactive(this.replaceAllButton, total === 0 || !canReplace);
+    const status = !error && query.valid ? matchStatus(state, matchesFor(state, query)) : null;
+    const total = renderCount(ui, options, error, status);
+    setInactive(ui.replaceButton, total === 0 || !canReplace);
+    setInactive(ui.replaceAllButton, total === 0 || !canReplace);
   }
 }
 
