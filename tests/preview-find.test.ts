@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FIND_OPTIONS } from '../src/find';
 import { FIND_REFRESH_MS, type FindMemory } from '../src/find-panel';
-import { PreviewFind, indexPreview, rangeFor } from '../src/preview-find';
+import { PreviewFind, flatPosition, indexPreview, rangeFor } from '../src/preview-find';
 
 function html(markup: string): HTMLElement {
   const root = document.createElement('article');
@@ -62,6 +62,15 @@ describe('indexPreview', () => {
     expect(range.toString()).toBe('o ba');
   });
 
+  it('maps DOM boundary points back to text positions', () => {
+    const root = html('<p>a  <b>bc</b></p>');
+    const index = indexPreview(root);
+    const b = root.querySelector('b')!.firstChild!;
+    expect(flatPosition(index, b, 0)).toBe(2);
+    expect(flatPosition(index, b, 2)).toBe(4);
+    expect(flatPosition(index, root, 0)).toBeNull();
+  });
+
   it('has no range for a match made only of inserted breaks', () => {
     const index = indexPreview(html('<p>a</p><p>b</p>'));
     expect(rangeFor(index, { from: 1, to: 2 })).toBeNull();
@@ -100,6 +109,38 @@ describe('PreviewFind', () => {
     expect(count()).toBe('No results');
     type('end\\nstart');
     expect(count()).toBe('No results');
+  });
+
+  it('never lets a regex run across a block or <br> break, but matches real newlines in <pre>', () => {
+    const { find, type, count } = setup('<p>end</p><p>start</p><p>a<br>b</p><pre>x\ny</pre>', { regexp: true });
+    find.open();
+    type('end\\nstart');
+    expect(count()).toBe('No results');
+    type('end\\sstart');
+    expect(count()).toBe('No results');
+    type('a\\nb');
+    expect(count()).toBe('No results');
+    type('x\\ny');
+    expect(count()).toBe('1 of 1');
+  });
+
+  it('keeps a regex when reopened on a selection that is one of its matches', () => {
+    const { find, preview, input, memory } = setup('<p>foo bar</p>', { regexp: true, search: 'foo|bar' });
+    const textNode = preview.querySelector('p')!.firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 4);
+    range.setEnd(textNode, 7);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    find.open();
+    expect(input().value).toBe('foo|bar');
+    expect(memory.options.search).toBe('foo|bar');
+    range.setStart(textNode, 1);
+    range.setEnd(textNode, 3);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    find.open();
+    expect(input().value).toBe('oo');
   });
 
   it('supports regex mode per block, and flags invalid regexes', () => {

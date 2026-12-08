@@ -44,6 +44,10 @@ export interface PreviewIndex {
   nodeOf: Int32Array;
   /** For each character of the text, its offset inside that node. */
   offsetOf: Int32Array;
+  /** `breaks[i]` is how many inserted line breaks come before position `i` (length + 1 entries). */
+  breaks: Int32Array;
+  /** Where each node's characters start in the text (`nodes.length + 1` entries). */
+  nodeStart: Int32Array;
 }
 
 /** Growable pair of position arrays (typed, so long pages stay compact). */
@@ -83,6 +87,7 @@ function skipped(el: Element): boolean {
 export function indexPreview(root: HTMLElement): PreviewIndex {
   const parts: string[] = [];
   const nodes: Text[] = [];
+  const starts: number[] = [];
   const map = new PositionMap();
   /** The last character added, or '' at the start. */
   let last = '';
@@ -97,6 +102,7 @@ export function indexPreview(root: HTMLElement): PreviewIndex {
     const data = text.data;
     if (data === '') return;
     const node = nodes.push(text) - 1;
+    starts.push(map.length);
     let out = '';
     for (let i = 0; i < data.length; i++) {
       let ch = data[i]!;
@@ -135,7 +141,12 @@ export function indexPreview(root: HTMLElement): PreviewIndex {
     }
   };
   walk(root, false);
+  starts.push(map.length);
+  const breaks = new Int32Array(map.length + 1);
+  for (let i = 0; i < map.length; i++) breaks[i + 1] = breaks[i]! + (map.nodeOf[i]! < 0 ? 1 : 0);
   return {
+    breaks,
+    nodeStart: Int32Array.from(starts),
     state: EditorState.create({ doc: parts.join('') }),
     nodes,
     nodeOf: map.nodeOf.subarray(0, map.length),
@@ -143,10 +154,25 @@ export function indexPreview(root: HTMLElement): PreviewIndex {
   };
 }
 
-/** Rejects matches made only of inserted line breaks (they have no text on the page). */
+/**
+ * Rejects matches containing an inserted line break, so a match (even a regex with `\n` or
+ * `\s`) never runs from one block into the next. Real newlines inside `<pre>` still match.
+ */
 function acceptFor(index: PreviewIndex): (from: number, to: number) => boolean {
-  // Inserted breaks are never adjacent, so anything longer than one character holds real text.
-  return (from, to) => to - from >= 2 || (index.nodeOf[from] ?? -1) >= 0;
+  return (from, to) => index.breaks[to] === index.breaks[from];
+}
+
+/**
+ * The text position of a DOM boundary point inside the indexed text: the first character of
+ * the node at or after `offset`. Null when the point is not in an indexed text node.
+ */
+export function flatPosition(index: PreviewIndex, container: Node, offset: number): number | null {
+  const node = index.nodes.indexOf(container as Text);
+  if (node < 0) return null;
+  let pos = index.nodeStart[node]!;
+  const end = index.nodeStart[node + 1]!;
+  while (pos < end && index.nodeOf[pos] === node && index.offsetOf[pos]! < offset) pos++;
+  return pos;
 }
 
 /** The DOM range a match covers, from its first to its last character with text on the page. */
@@ -210,7 +236,9 @@ export class PreviewFind {
   /** Opens the panel (or refocuses it), searching from the top of what is on screen. */
   open({ seed = true, focus = true }: OpenOptions = {}): void {
     this.typed.flush();
-    const seeded = seed ? this.selectionSeed() : null;
+    const opening = !this.ui;
+    if (opening) this.index = indexPreview(this.preview);
+    const seeded = seed && this.index ? this.selectionSeed(this.index) : null;
     if (seeded !== null) this.memory.options = seeded;
     if (!this.ui) {
       this.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -224,7 +252,6 @@ export class PreviewFind {
       }
       window.addEventListener('resize', this.onResize);
       this.measure();
-      this.index = indexPreview(this.preview);
       this.search(true);
     } else if (seeded !== null) {
       this.search(true);
@@ -313,14 +340,25 @@ export class PreviewFind {
     this.search(true);
   }
 
-  /** A single-line selection inside the preview, as query options, or null. */
-  private selectionSeed(): FindOptions | null {
+  /**
+   * A single-line selection inside the preview, as query options, or null. Like the editor's
+   * find, a selection that is already a match of the current query keeps the query, so a regex
+   * is not replaced by the literal text it found.
+   */
+  private selectionSeed(index: PreviewIndex): FindOptions | null {
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
-    if (!this.preview.contains(selection.getRangeAt(0).commonAncestorContainer)) return null;
+    const range = selection.getRangeAt(0);
+    if (!this.preview.contains(range.commonAncestorContainer)) return null;
     const text = selection.toString();
     if (text === '' || text.length > SEED_LIMIT || /[\r\n]/.test(text)) return null;
     const options = this.memory.options;
+    const query = buildQuery(options, acceptFor(index));
+    if (query.valid) {
+      const from = flatPosition(index, range.startContainer, range.startOffset);
+      const to = flatPosition(index, range.endContainer, range.endOffset);
+      if (from !== null && to !== null && new MatchList(index.state, query).indexOf(from, to) >= 0) return null;
+    }
     return { ...options, search: options.regexp ? escapeRegExp(text) : text };
   }
 
