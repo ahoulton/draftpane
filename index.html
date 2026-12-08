@@ -53,6 +53,9 @@
       <main id="canvas" class="canvas">
         <div id="editor" class="editor-host"></div>
         <article id="preview" class="preview" hidden></article>
+        <!-- CodeMirror gives the panel host its editor theme classes (which make it a relative
+             flex box), so the absolute positioning lives on this wrapper instead. -->
+        <div class="find-dock"><div id="find-host"></div></div>
       </main>
 
       <footer class="statusbar">

@@ -48,6 +48,7 @@ import {
 import { ancestorFolders, folderRows, type FolderRow } from './folder-tree';
 import { createInstallController } from './pwa';
 import { createToolbar } from './toolbar';
+import { findShortcut } from './find-panel';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
 
 interface DraftDoc {
@@ -92,7 +93,7 @@ const MATH_FIT_MARGIN = 0.995;
 
 const store = new DraftStore(localStorage);
 const settings: Settings = loadSettings(localStorage);
-const editor = new MarkdownEditor(byId('editor'), onDocChange);
+const editor = new MarkdownEditor(byId('editor'), onDocChange, byId('find-host'));
 const toolbar = createToolbar(byId('format-toolbar'), () => editor.view);
 
 let doc: Doc = { kind: 'draft', id: store.active.id };
@@ -675,6 +676,8 @@ function applyMode(): void {
   const formattedVisible = currentMode === 'read' && currentView === 'formatted';
   preview.hidden = !formattedVisible;
   byId('editor').hidden = formattedVisible;
+  // The find panel searches the editor; it cannot search the rendered preview.
+  if (formattedVisible) editor.closeFind();
   editor.present({ raw: currentView === 'raw', readOnly: currentMode === 'read' });
   toolbar.setEnabled(currentMode === 'write');
   if (formattedVisible) void refreshPreview();
@@ -1313,6 +1316,23 @@ function setupChrome(): void {
         if (preview.hidden) editor.selectAll();
         else window.getSelection()?.selectAllChildren(preview);
       }
+    },
+    { capture: true },
+  );
+
+  // Find shortcuts work wherever focus is, as long as the editor is showing. The rendered
+  // preview (Read + Formatted) is left to the browser's own find, which can search it.
+  const mac = MOD_KEY === '⌘';
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!preview.hidden || byId<HTMLDialogElement>('confirm-dialog').open) return;
+      const shortcut = findShortcut(event, mac);
+      if (!shortcut) return;
+      event.preventDefault();
+      if (shortcut === 'find') editor.openFind();
+      else if (shortcut === 'replace') editor.openFind(true);
+      else editor.findStep(shortcut === 'next' ? 1 : -1);
     },
     { capture: true },
   );

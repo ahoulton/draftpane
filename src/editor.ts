@@ -5,6 +5,8 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { formatKeymap } from './format';
+import { DEFAULT_FIND_OPTIONS } from './find';
+import { closeFind, findHasFocus, flushFind, findReplace, isFindOpen, openFind, restoreFind, stepFind, type FindMemory } from './find-panel';
 
 export interface Presentation {
   /** Plain monospace source with no inline styling. */
@@ -107,10 +109,14 @@ export class MarkdownEditor {
   private readonly stylingSlot = new Compartment();
   private readonly accessSlot = new Compartment();
   private presentation: Presentation = { raw: false, readOnly: false };
+  /** The find query and replace-row state carry over when another document is loaded. */
+  private readonly findMemory: FindMemory = { options: DEFAULT_FIND_OPTIONS, replaceOpen: false };
 
+  /** `findHost`, if given, is where the find panel floats (see `findReplace`). */
   constructor(
     parent: HTMLElement,
     private readonly onChange: () => void,
+    private readonly findHost?: HTMLElement,
   ) {
     this.view = new EditorView({ parent, state: this.createState('') });
   }
@@ -126,7 +132,12 @@ export class MarkdownEditor {
    */
   load(text: string, keepCursor = false): void {
     const head = keepCursor ? Math.min(this.view.state.selection.main.head, text.length) : 0;
+    flushFind(this.view);
+    const findOpen = isFindOpen(this.view.state);
+    const findFocused = findHasFocus(this.view);
     this.view.setState(this.createState(text, head));
+    // A new state starts with find closed; keep the panel (and its focus) across documents.
+    if (findOpen) restoreFind(this.view, findFocused);
     this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: keepCursor ? 'center' : 'start' }) });
   }
 
@@ -150,6 +161,20 @@ export class MarkdownEditor {
     this.view.focus();
   }
 
+  /** Opens (or refocuses) the find panel; `replace` also shows the replace row. */
+  openFind(replace = false): void {
+    openFind(this.view, replace);
+  }
+
+  /** Moves to the next (1) or previous (-1) match, opening the panel if it is closed. */
+  findStep(direction: 1 | -1): void {
+    stepFind(this.view, direction);
+  }
+
+  closeFind(): void {
+    closeFind(this.view);
+  }
+
   private createState(doc: string, cursor = 0): EditorState {
     return EditorState.create({
       doc,
@@ -160,6 +185,7 @@ export class MarkdownEditor {
         Prec.high(keymap.of(formatKeymap())),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         markdown({ base: markdownLanguage, addKeymap: false }),
+        findReplace(this.findMemory, this.findHost),
         EditorView.lineWrapping,
         editorTheme,
         placeholder('Start writing…'),

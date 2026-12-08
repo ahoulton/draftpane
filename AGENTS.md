@@ -31,6 +31,8 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `src/main.ts`: Application orchestrator, document lifecycle, state machine, and UI event binding.
   - `src/editor.ts`: CodeMirror 6 setup, keymaps (`addKeymap: false` on markdown to prevent auto-continuing lists), and compartment reconfiguration.
   - `src/format.ts`: Shared formatting commands (`FORMAT_COMMANDS`, `runFormat`, `formatKeymap`, `shortcutLabel`); keyboard shortcuts and toolbar UI both call these. Underline is `<u>`.
+  - `src/find.ts`: Find and replace logic with no DOM: `buildQuery` (wraps `@codemirror/search`'s `SearchQuery`: plain queries literal, zero-length regex matches rejected), `MatchList` (lazy, cached per document via `matchesFor`, counted up to `COUNT_LIMIT`), `stepMatch` / `nearestMatch` navigation, `expandReplacement` (`$1`, `$<name>`, `$&`, `$0`, `$$`, `\n`, `\t`), `replaceOne` and `replaceAll` (one transaction, no-ops skipped, nothing on read-only).
+  - `src/find-panel.ts`: The find panel as a CodeMirror extension (`findReplace(memory)`): state field shown via `showPanel`, match highlighter (rescans after edits once typing pauses, `FIND_REFRESH_MS`), the `FindPanel` DOM (placed in `#find-host`, floating top right of the canvas via `panels({ topContainer })`; while it covers the text column `panelOverlap()` reserves its height as `--find-overlap` content padding and a scroll margin), `openFind` / `stepFind` / `closeFind` / `restoreFind`, and `findShortcut` (global shortcuts bound in `main.ts`, skipped in the formatted Read view so the browser's find works there). Large documents (`LARGE_DOC`) apply typed queries after a pause.
   - `src/render.ts`: Markdown parsing (`markdown-it`), task list transform, and `DOMPurify` HTML sanitization.
   - `src/storage.ts`: `DraftStore` (localStorage CRUD, index corruption recovery, legacy plain-text body migration, quota tracking), settings serializer.
   - `src/draft-codec.ts`: Draft body encoding (`encodeDraft` / `decodeDraft`): raw deflate (`fflate`, synchronous so unload flushes still work) packed 15 bits per UTF-16 code unit, falling back to raw text when that is not shorter.
@@ -53,6 +55,8 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `src/toolbar.ts`: Formatting toolbar (`createToolbar`): buttons built from `FORMAT_COMMANDS`, tooltips show shortcuts, roving tabindex, shown only in Write mode.
   - `tests/toolbar.test.ts`: Toolbar buttons, tooltips, enabled state, and keyboard navigation.
   - `tests/format.test.ts`: Formatting command toggling, links, line prefixes.
+  - `tests/find.test.ts`: Find matching options, zero-length and invalid regexes, navigation and wrapping, count limits, replace and Replace All (undo, regex groups, read-only).
+  - `tests/find-panel.test.ts`: Find panel UI: find as you type, count text, keyboard handling, error state, seeding, replace row, read-only, debounced refresh, shortcut mapping.
   - `tests/stats.test.ts`: Word counting edge cases (links, HTML tags, hyphens) and reading time heuristics.
 - `public/`: Static web assets (favicons, SVG icon, apple-touch-icon).
 
