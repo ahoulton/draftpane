@@ -1,0 +1,115 @@
+import { EditorSelection, EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import { describe, expect, it } from 'vitest';
+import { FORMAT_COMMANDS, runFormat, shortcutLabel, type FormatId } from '../src/format';
+
+function setup(doc: string, anchor: number, head = anchor): EditorView {
+  return new EditorView({ state: EditorState.create({ doc, selection: EditorSelection.single(anchor, head) }) });
+}
+function apply(id: FormatId, doc: string, anchor: number, head = anchor): { text: string; from: number; to: number } {
+  const view = setup(doc, anchor, head);
+  runFormat(view, id);
+  const { from, to } = view.state.selection.main;
+  return { text: view.state.doc.toString(), from, to };
+}
+
+describe('inline formatting', () => {
+  it('wraps and unwraps a selection', () => {
+    const on = apply('bold', 'a word b', 2, 6);
+    expect(on.text).toBe('a **word** b');
+    const off = apply('bold', on.text, on.from, on.to);
+    expect(off.text).toBe('a word b');
+  });
+  it('unwraps when markers sit outside the selection', () => {
+    expect(apply('bold', 'a **word** b', 4, 8).text).toBe('a word b');
+  });
+  it('inserts a pair at an empty cursor with the cursor between', () => {
+    const r = apply('underline', '', 0);
+    expect(r.text).toBe('<u></u>');
+    expect(r.from).toBe(3);
+  });
+  it('removes an empty pair around the cursor', () => {
+    expect(apply('bold', '****', 2).text).toBe('');
+  });
+  it('does not wrap surrounding whitespace', () => {
+    expect(apply('bold', 'a  word  b', 1, 9).text).toBe('a  **word**  b');
+  });
+  it('treats italic and bold independently', () => {
+    expect(apply('italic', '**word**', 2, 6).text).toBe('***word***');
+    expect(apply('bold', '*word*', 1, 5).text).toBe('***word***');
+    expect(apply('italic', '***word***', 3, 7).text).toBe('**word**');
+    expect(apply('bold', '***word***', 3, 7).text).toBe('*word*');
+    expect(apply('italic', '**word**', 0, 8).text).toBe('***word***');
+  });
+  it('handles strikethrough, code and underline', () => {
+    expect(apply('strikethrough', 'x', 0, 1).text).toBe('~~x~~');
+    expect(apply('code', 'x', 0, 1).text).toBe('`x`');
+    expect(apply('underline', 'x', 0, 1).text).toBe('<u>x</u>');
+    expect(apply('underline', '<u>x</u>', 0, 8).text).toBe('x');
+  });
+  it('formats every selection range', () => {
+    const view = new EditorView({
+      state: EditorState.create({ doc: 'a b', selection: EditorSelection.create([EditorSelection.range(0, 1), EditorSelection.range(2, 3)]), extensions: [EditorState.allowMultipleSelections.of(true)] }),
+    });
+    runFormat(view, 'bold');
+    expect(view.state.doc.toString()).toBe('**a** **b**');
+  });
+  it('does nothing when read-only', () => {
+    const view = new EditorView({ state: EditorState.create({ doc: 'x', selection: EditorSelection.single(0, 1), extensions: [EditorState.readOnly.of(true)] }) });
+    expect(runFormat(view, 'bold')).toBe(false);
+    expect(view.state.doc.toString()).toBe('x');
+  });
+});
+
+describe('links', () => {
+  it('wraps text and parks the cursor in the url', () => {
+    const r = apply('link', 'see site', 4, 8);
+    expect(r.text).toBe('see [site]()');
+    expect(r.from).toBe(11);
+  });
+  it('uses a selected url as the target', () => {
+    const r = apply('link', 'https://a.dev', 0, 13);
+    expect(r.text).toBe('[](https://a.dev)');
+    expect(r.from).toBe(1);
+  });
+  it('unwraps an existing link', () => {
+    expect(apply('link', '[site](https://a.dev)', 0, 21).text).toBe('site');
+  });
+});
+
+describe('line formatting', () => {
+  it('toggles headings and replaces other levels', () => {
+    expect(apply('heading2', 'Title', 0).text).toBe('## Title');
+    expect(apply('heading2', '## Title', 3).text).toBe('Title');
+    expect(apply('heading1', '### Title', 5).text).toBe('# Title');
+  });
+  it('numbers lists across lines, skipping blanks', () => {
+    expect(apply('numberedList', 'a\n\nb\nc', 0, 6).text).toBe('1. a\n\n2. b\n3. c');
+  });
+  it('switches between list kinds and toggles off', () => {
+    expect(apply('bulletList', '1. a', 0).text).toBe('- a');
+    expect(apply('taskList', '- a', 0).text).toBe('- [ ] a');
+    expect(apply('taskList', '- [ ] a', 0).text).toBe('a');
+    expect(apply('bulletList', '- a', 0).text).toBe('a');
+  });
+  it('keeps indentation and composes quote with lists', () => {
+    expect(apply('bulletList', '  a', 2).text).toBe('  - a');
+    expect(apply('quote', '- a', 0).text).toBe('> - a');
+    expect(apply('quote', '> - a', 0).text).toBe('- a');
+  });
+  it('ignores a line the selection only touches at its start', () => {
+    expect(apply('quote', 'a\nb', 0, 2).text).toBe('> a\nb');
+  });
+});
+
+describe('registry', () => {
+  it('has unique ids and keys', () => {
+    expect(new Set(FORMAT_COMMANDS.map((c) => c.id)).size).toBe(FORMAT_COMMANDS.length);
+    expect(new Set(FORMAT_COMMANDS.map((c) => c.keys)).size).toBe(FORMAT_COMMANDS.length);
+  });
+  it('formats shortcut labels', () => {
+    expect(shortcutLabel('Mod-Shift-x', false)).toBe('Ctrl+Shift+X');
+    expect(shortcutLabel('Mod-Shift-x', true)).toBe('⌘⇧X');
+    expect(shortcutLabel('Mod-`', false)).toBe('Ctrl+`');
+  });
+});

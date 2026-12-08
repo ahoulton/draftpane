@@ -1,9 +1,10 @@
-import { Compartment, EditorState, RangeSetBuilder, type Extension } from '@codemirror/state';
+import { Compartment, EditorState, Prec, RangeSetBuilder, type Extension } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
+import { formatKeymap } from './format';
 
 export interface Presentation {
   /** Plain monospace source with no inline styling. */
@@ -155,6 +156,8 @@ export class MarkdownEditor {
       selection: { anchor: cursor },
       extensions: [
         history(),
+        // Highest precedence: the default keymap binds Mod-i (select parent) and Mod-u (undo selection).
+        Prec.high(keymap.of(formatKeymap())),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         markdown({ base: markdownLanguage, addKeymap: false }),
         EditorView.lineWrapping,

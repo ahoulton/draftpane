@@ -259,3 +259,9 @@ describe('renderMarkdown', () => {
     });
   });
 });
+
+describe('underline tag', () => {
+  it('keeps <u> through sanitization', async () => {
+    expect(await renderMarkdown('a <u>b</u> c')).toContain('<u>b</u>');
+  });
+});

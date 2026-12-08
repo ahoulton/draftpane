@@ -30,6 +30,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
 - `src/`: Core application source files, styles, and typings.
   - `src/main.ts`: Application orchestrator, document lifecycle, state machine, and UI event binding.
   - `src/editor.ts`: CodeMirror 6 setup, keymaps (`addKeymap: false` on markdown to prevent auto-continuing lists), and compartment reconfiguration.
+  - `src/format.ts`: Shared formatting commands (`FORMAT_COMMANDS`, `runFormat`, `formatKeymap`, `shortcutLabel`); keyboard shortcuts and toolbar UI both call these. Underline is `<u>`.
   - `src/render.ts`: Markdown parsing (`markdown-it`), task list transform, and `DOMPurify` HTML sanitization.
   - `src/storage.ts`: `DraftStore` (localStorage CRUD, index corruption recovery, legacy plain-text body migration, quota tracking), settings serializer.
   - `src/draft-codec.ts`: Draft body encoding (`encodeDraft` / `decodeDraft`): raw deflate (`fflate`, synchronous so unload flushes still work) packed 15 bits per UTF-16 code unit, falling back to raw text when that is not shorter.
@@ -49,6 +50,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `tests/files.test.ts`: Picker options, `<input type="file">` fallback, launch queue, folder listing, and untitled file creation.
   - `tests/folder-tree.test.ts`: Folder tree rows: folders-first nesting, collapsed folders hiding their contents, ancestor reveal.
   - `tests/sw-build.test.ts`: Service worker cache name injection (runs in `node`).
+  - `tests/format.test.ts`: Formatting command toggling, links, line prefixes.
   - `tests/stats.test.ts`: Word counting edge cases (links, HTML tags, hyphens) and reading time heuristics.
 - `public/`: Static web assets (favicons, SVG icon, apple-touch-icon).
 
