@@ -46,7 +46,12 @@ export interface Match {
 
 const nonEmpty = (_match: string, _state: EditorState, from: number, to: number): boolean => from < to;
 
-export function buildQuery(options: FindOptions): SearchQuery {
+/**
+ * `accept`, if given, can reject more matches by position (the rendered preview uses it to
+ * drop matches made only of the line breaks it inserts between blocks). Pass the same function
+ * each time for queries that should compare equal.
+ */
+export function buildQuery(options: FindOptions, accept?: (from: number, to: number) => boolean): SearchQuery {
   return new SearchQuery({
     search: options.search,
     caseSensitive: options.caseSensitive,
@@ -54,7 +59,7 @@ export function buildQuery(options: FindOptions): SearchQuery {
     regexp: options.regexp,
     // Plain queries are literal (no `\n` escapes); a regex is passed to RegExp as typed.
     literal: true,
-    test: nonEmpty,
+    test: accept ? (match, state, from, to) => nonEmpty(match, state, from, to) && accept(from, to) : nonEmpty,
   });
 }
 

@@ -175,6 +175,24 @@ export class MarkdownEditor {
     closeFind(this.view);
   }
 
+  isFindOpen(): boolean {
+    return isFindOpen(this.view.state);
+  }
+
+  findHasFocus(): boolean {
+    return findHasFocus(this.view);
+  }
+
+  /** Reopens the find panel with the remembered query (used when leaving the rendered preview). */
+  reopenFind(focus: boolean): void {
+    restoreFind(this.view, focus);
+  }
+
+  /** The find query and options, shared with the rendered preview's find. */
+  get sharedFindMemory(): FindMemory {
+    return this.findMemory;
+  }
+
   private createState(doc: string, cursor = 0): EditorState {
     return EditorState.create({
       doc,

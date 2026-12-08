@@ -1,0 +1,168 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_FIND_OPTIONS } from '../src/find';
+import { FIND_REFRESH_MS, type FindMemory } from '../src/find-panel';
+import { PreviewFind, indexPreview, rangeFor } from '../src/preview-find';
+
+function html(markup: string): HTMLElement {
+  const root = document.createElement('article');
+  root.innerHTML = markup;
+  document.body.append(root);
+  return root;
+}
+
+const text = (markup: string) => indexPreview(html(markup)).state.doc.toString();
+
+const finders: PreviewFind[] = [];
+
+function setup(markup: string, options: Partial<FindMemory['options']> = {}) {
+  const preview = html(markup);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const memory: FindMemory = { options: { ...DEFAULT_FIND_OPTIONS, ...options }, replaceOpen: false };
+  const find = new PreviewFind(preview, host, memory);
+  finders.push(find);
+  const input = () => host.querySelector<HTMLInputElement>('.find-input')!;
+  const type = (value: string) => {
+    input().value = value;
+    input().dispatchEvent(new Event('input'));
+  };
+  const count = () => host.querySelector('.find-count')?.textContent;
+  const key = (init: KeyboardEventInit) => input().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+  return { preview, host, memory, find, input, type, count, key };
+}
+
+afterEach(() => {
+  for (const find of finders.splice(0)) find.close();
+  document.body.innerHTML = '';
+  vi.useRealTimers();
+});
+
+describe('indexPreview', () => {
+  it('collapses whitespace and breaks lines between blocks', () => {
+    expect(text('<h1>Title</h1>\n<p>Some   <strong>bold</strong>\n text</p><ul><li>one</li><li>two</li></ul>')).toBe('Title\nSome bold text\none\ntwo\n');
+  });
+
+  it('breaks at <br> and table cells, and keeps <pre> whitespace', () => {
+    expect(text('<p>a<br>\nb</p><table><tr><td>x</td><td>y</td></tr></table><pre><code>  1\n  2</code></pre>')).toBe('a\nb\nx\ny\n  1\n  2\n');
+  });
+
+  it('keeps positions one-to-one with carriage returns in <pre>', () => {
+    const index = indexPreview(html('<pre>a\r\nb\rc</pre>'));
+    expect(index.state.doc.toString()).toBe('a\nb\nc\n');
+    expect(index.nodeOf.length).toBe(index.state.doc.length);
+  });
+
+  it('leaves out math, hidden content and the empty-preview placeholder', () => {
+    expect(text('<p>x <span class="katex"><span>mathml</span></span> y</p><p hidden>secret</p><p class="preview-empty">Nothing</p><script>z</script>')).toBe('x y\n');
+  });
+
+  it('maps matches back to DOM ranges across inline elements', () => {
+    const index = indexPreview(html('<p>foo <em>bar</em> baz</p>'));
+    const range = rangeFor(index, { from: 2, to: 6 })!;
+    expect(range.toString()).toBe('o ba');
+  });
+
+  it('has no range for a match made only of inserted breaks', () => {
+    const index = indexPreview(html('<p>a</p><p>b</p>'));
+    expect(rangeFor(index, { from: 1, to: 2 })).toBeNull();
+  });
+});
+
+describe('PreviewFind', () => {
+  it('opens find only, focused, and counts matches', () => {
+    const { find, host, type, count, input } = setup('<p>foo bar</p><p>foo</p>');
+    find.open();
+    expect(find.isOpen).toBe(true);
+    expect(document.activeElement).toBe(input());
+    expect(host.querySelector<HTMLElement>('.find-replace-row')!.hidden).toBe(true);
+    expect(host.querySelector<HTMLElement>('.find-toggle-replace')!.hidden).toBe(true);
+    type('foo');
+    expect(count()).toBe('1 of 2');
+  });
+
+  it('steps with Enter, Shift+Enter and step(), wrapping', () => {
+    const { find, type, count, key } = setup('<p>a a a</p>');
+    find.open();
+    type('a');
+    key({ key: 'Enter' });
+    expect(count()).toBe('2 of 3');
+    find.step(1);
+    find.step(1);
+    expect(count()).toBe('1 of 3');
+    key({ key: 'Enter', shiftKey: true });
+    expect(count()).toBe('3 of 3');
+  });
+
+  it('never matches across blocks or inside math', () => {
+    const { find, type, count } = setup('<p>end</p><p>start</p><p><span class="katex">end start</span></p>');
+    find.open();
+    type('end start');
+    expect(count()).toBe('No results');
+    type('end\\nstart');
+    expect(count()).toBe('No results');
+  });
+
+  it('supports regex mode per block, and flags invalid regexes', () => {
+    const { find, type, count, host } = setup('<p>one</p><p>two</p>', { regexp: true });
+    find.open();
+    type('^t');
+    expect(count()).toBe('1 of 1');
+    type('(');
+    expect(count()).toBe('Invalid regex');
+    expect(host.querySelector('.find-input')!.getAttribute('aria-invalid')).toBe('true');
+    type('\\n');
+    expect(count()).toBe('No results');
+  });
+
+  it('shares the query with the editor through memory', () => {
+    const { find, type, memory, input } = setup('<p>foo</p>', { search: 'old' });
+    find.open();
+    expect(input().value).toBe('old');
+    type('foo');
+    expect(memory.options.search).toBe('foo');
+  });
+
+  it('seeds from a single-line selection in the preview', () => {
+    const { find, preview, input, count } = setup('<p>alpha beta alpha</p>');
+    const range = document.createRange();
+    range.setStart(preview.querySelector('p')!.firstChild!, 0);
+    range.setEnd(preview.querySelector('p')!.firstChild!, 5);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    find.open();
+    expect(input().value).toBe('alpha');
+    expect(count()).toMatch(/of 2$/);
+  });
+
+  it('closes with Escape and restores focus', () => {
+    const { find, host, key } = setup('<p>foo</p>');
+    const button = document.createElement('button');
+    document.body.append(button);
+    button.focus();
+    find.open();
+    key({ key: 'Escape' });
+    expect(find.isOpen).toBe(false);
+    expect(host.querySelector('.find-panel')).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('re-indexes after the preview re-renders', async () => {
+    vi.useFakeTimers();
+    const { find, preview, type, count } = setup('<p>foo</p>');
+    find.open();
+    type('foo');
+    expect(count()).toBe('1 of 1');
+    preview.innerHTML = '<p>foo</p><p>foo</p>';
+    await vi.advanceTimersByTimeAsync(FIND_REFRESH_MS);
+    expect(count()).toBe('1 of 2');
+  });
+
+  it('opens when stepping while closed, and closing twice is harmless', () => {
+    const { find } = setup('<p>foo</p>');
+    find.step(1);
+    expect(find.isOpen).toBe(true);
+    find.close();
+    find.close();
+    expect(find.isOpen).toBe(false);
+  });
+});
