@@ -187,6 +187,27 @@ describe('review fixes, round five', () => {
   });
 });
 
+describe('review fixes, round six', () => {
+  it('ignores a cursor inside a code block', () => {
+    const doc = '```\nabc\n```';
+    expect(apply('bold', doc, 5).text).toBe(doc);
+  });
+  it('escapes brackets after astral characters', () => {
+    expect(apply('link', '😀]', 0, 3).text).toBe('[😀\\]]()');
+  });
+  it('toggles emphasis across the line breaks of one paragraph', () => {
+    const doc = 'first\nsecond';
+    const on = apply('bold', doc, 0, doc.length);
+    expect(on.text).toBe('**first\nsecond**');
+    expect(apply('bold', on.text, on.from, on.to).text).toBe(doc);
+    expect(apply('bold', on.text, 2, 14).text).toBe(doc);
+  });
+  it('leaves setext headings inside blockquotes alone', () => {
+    const doc = '> Title\n> =====';
+    expect(apply('heading2', doc, 3).text).toBe(doc);
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');

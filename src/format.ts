@@ -87,7 +87,18 @@ function inCodeBlock(state: EditorView['state'], pos: number): boolean {
  * and a line's own `# `, `- ` or `> ` prefix is not text to format. Lines in code blocks are skipped.
  */
 function perLine(state: EditorView['state'], range: SelectionRange, apply: (from: number, to: number) => Result): Result {
-  if (range.empty) return apply(range.from, range.to);
+  if (range.empty) return inCodeBlock(state, range.from) ? { changes: [], range } : apply(range.from, range.to);
+  // A selection inside one paragraph is one range, so emphasis can span its line breaks (`**first\nsecond**`).
+  const tree = treeUpTo(state, range.to + 1);
+  for (let node = tree.resolveInner(range.from, 1) as { name: string; from: number; to: number; parent: unknown } | null; node; node = node.parent as typeof node) {
+    if (node.name === 'Paragraph') {
+      if (node.from <= range.from && range.to <= node.to) {
+        const whole = trimRange(state, range);
+        return whole.from < whole.to ? apply(whole.from, whole.to) : { changes: [], range };
+      }
+      break;
+    }
+  }
   const parts: { from: number; to: number }[] = [];
   const first = state.doc.lineAt(range.from).number;
   const last = state.doc.lineAt(range.to).number;
@@ -245,7 +256,9 @@ function escapeBrackets(text: string): string {
     }
   }
   for (const i of open) escape.add(i);
-  return [...text].map((ch, i) => (escape.has(i) ? `\\${ch}` : ch)).join('');
+  let out = '';
+  for (let i = 0; i < text.length; i++) out += (escape.has(i) ? '\\' : '') + text[i];
+  return out;
 }
 
 const URL_LIKE = /^(?:https?:\/\/|mailto:)\S+$/i;
@@ -355,12 +368,15 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
   if (level > 0) {
     const tree = treeUpTo(state, targets.reduce((max, line) => Math.max(max, line.to), 0) + 1);
     for (const line of targets) {
-      for (let node = tree.resolveInner(line.from, 1) as ReturnType<typeof tree.resolveInner> | null; node; node = node.parent) {
+      for (let node = tree.resolveInner(line.from + indentOf(line.text) + containerLength(line.text, true), 1) as ReturnType<typeof tree.resolveInner> | null; node; node = node.parent) {
         const m = /^SetextHeading([12])$/.exec(node.name);
         if (!m) continue;
         const first = state.doc.lineAt(node.from);
         const underline = state.doc.lineAt(node.to);
-        if (!setext.has(first.number)) setext.set(first.number, { level: Number(m[1]), underline: { from: underline.from - 1, to: underline.to } });
+        // Inside a blockquote or list item the prefix would land before the container marker, so leave it alone.
+        let nested = false;
+        for (let up = node.parent; up; up = up.parent) if (up.name === 'Blockquote' || up.name === 'ListItem') nested = true;
+        if (!nested && !setext.has(first.number)) setext.set(first.number, { level: Number(m[1]), underline: { from: underline.from - 1, to: underline.to } });
         for (let n = first.number; n <= underline.number; n++) covered.add(n);
         break;
       }
