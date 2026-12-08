@@ -155,6 +155,14 @@ export function restoreFind(view: EditorView, focus: boolean): void {
   if (focus) panelOf(view)?.focusInput('find');
 }
 
+/**
+ * Applies a query still waiting for typing to pause (large documents). Call before replacing
+ * the editor state, since the next state's panel starts from the remembered query.
+ */
+export function flushFind(view: EditorView): void {
+  panelOf(view)?.flush();
+}
+
 /** Whether keyboard focus is inside the find panel. */
 export function findHasFocus(view: EditorView): boolean {
   return panelOf(view)?.dom.contains(document.activeElement) ?? false;

@@ -6,7 +6,7 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { formatKeymap } from './format';
 import { DEFAULT_FIND_OPTIONS } from './find';
-import { closeFind, findHasFocus, findReplace, isFindOpen, openFind, restoreFind, stepFind, type FindMemory } from './find-panel';
+import { closeFind, findHasFocus, flushFind, findReplace, isFindOpen, openFind, restoreFind, stepFind, type FindMemory } from './find-panel';
 
 export interface Presentation {
   /** Plain monospace source with no inline styling. */
@@ -130,6 +130,7 @@ export class MarkdownEditor {
    */
   load(text: string, keepCursor = false): void {
     const head = keepCursor ? Math.min(this.view.state.selection.main.head, text.length) : 0;
+    flushFind(this.view);
     const findOpen = isFindOpen(this.view.state);
     const findFocused = findHasFocus(this.view);
     this.view.setState(this.createState(text, head));

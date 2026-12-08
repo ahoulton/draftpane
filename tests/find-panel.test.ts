@@ -254,6 +254,25 @@ describe('MarkdownEditor find', () => {
     editor.load('bar');
     expect(isFindOpen(editor.view.state)).toBe(false);
   });
+
+  it('keeps a query still waiting to apply when a large document is replaced', () => {
+    vi.useFakeTimers();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const editor = new MarkdownEditor(host, () => {});
+    views.push(editor.view);
+    editor.load('a'.repeat(LARGE_DOC + 1));
+    editor.openFind();
+    const input = () => host.querySelector<HTMLInputElement>('.find-input')!;
+    input().value = 'typed';
+    input().dispatchEvent(new Event('input'));
+    editor.load('typed text');
+    expect(input().value).toBe('typed');
+    expect(host.querySelector('.find-count')!.textContent).toBe('1 result');
+    vi.advanceTimersByTime(LARGE_DOC_INPUT_MS);
+    expect(input().value).toBe('typed');
+    expect(isFindOpen(editor.view.state)).toBe(true);
+  });
 });
 
 describe('findShortcut', () => {
