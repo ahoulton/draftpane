@@ -77,6 +77,32 @@ describe('links', () => {
   });
 });
 
+describe('review fixes', () => {
+  it('toggles a link off from the caret it leaves behind', () => {
+    const on = apply('link', 'a label', 2, 7);
+    expect(on.text).toBe('a [label]()');
+    expect(apply('link', on.text, on.from).text).toBe('a label');
+  });
+  it('removes closing hashes with the heading', () => {
+    expect(apply('heading2', '## Title ##', 3).text).toBe('Title');
+    expect(apply('heading1', '## Title ##', 3).text).toBe('# Title');
+  });
+  it('uses a longer code delimiter around backticks', () => {
+    const on = apply('code', 'a`b', 0, 3);
+    expect(on.text).toBe('``a`b``');
+    expect(apply('code', on.text, on.from, on.to).text).toBe('a`b');
+  });
+  it('pads code that starts or ends with a backtick and toggles it back', () => {
+    const on = apply('code', '`x', 0, 2);
+    expect(on.text).toBe('`` `x ``');
+    expect(apply('code', on.text, on.from, on.to).text).toBe('`x');
+  });
+  it('removes a code span around the cursor or selection', () => {
+    expect(apply('code', '`x`', 1, 2).text).toBe('x');
+    expect(apply('code', '``', 1).text).toBe('');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');

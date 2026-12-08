@@ -137,6 +137,42 @@ function removeMarkers(from: number, to: number, openLen: number, inside: boolea
   };
 }
 
+function maxRun(text: string, ch: string): number {
+  let max = 0;
+  for (const m of text.matchAll(new RegExp(`${ch}+`, 'g'))) max = Math.max(max, m[0].length);
+  return max;
+}
+
+function hasRunOfLength(text: string, ch: string, n: number): boolean {
+  return [...text.matchAll(new RegExp(`${ch}+`, 'g'))].some((m) => m[0].length === n);
+}
+
+/**
+ * Toggles an inline code span. The delimiter is one backtick longer than the longest run in the
+ * text, and content that starts or ends with a backtick is padded with a space, as CommonMark requires.
+ */
+function toggleCode(view: EditorView): boolean {
+  return runPerRange(view, (state, range) => {
+    const { from, to } = trimRange(state, range);
+    const inside = state.sliceDoc(from, to);
+
+    const wrapped = /^(`+)( ?)([\s\S]*?)\2\1$/.exec(inside);
+    if (wrapped && inside.length > 2 * wrapped[1]!.length && !hasRunOfLength(wrapped[3]!, '`', wrapped[1]!.length)) {
+      return removeMarkers(from, to, wrapped[1]!.length + wrapped[2]!.length, true);
+    }
+    const before = state.sliceDoc(Math.max(0, from - 64), from);
+    const after = state.sliceDoc(to, to + 64);
+    const open = /(`+)( ?)$/.exec(before);
+    const close = /^( ?)(`+)/.exec(after);
+    if (open && close && open[1]!.length === close[2]!.length && open[2]!.length === close[1]!.length && !hasRunOfLength(inside, '`', open[1]!.length)) {
+      return removeMarkers(from, to, open[0].length, false, close[0].length);
+    }
+    const delimiter = '`'.repeat(maxRun(inside, '`') + 1);
+    const pad = inside.startsWith('`') || inside.endsWith('`') ? ' ' : '';
+    return addMarkers(from, to, delimiter + pad, pad + delimiter);
+  });
+}
+
 const URL_LIKE = /^(?:https?:\/\/|mailto:)\S+$/i;
 const MD_LINK = /^\[([^\]\n]*)\]\([^)\n]*\)$/;
 
@@ -144,6 +180,17 @@ function insertLink(view: EditorView): boolean {
   return runPerRange(view, (state, range) => {
     const { from, to } = trimRange(state, range);
     const text = state.sliceDoc(from, to);
+    if (range.empty) {
+      // A cursor inside `[label](url)` removes that link, so the shortcut toggles from where it left the caret.
+      const line = state.doc.lineAt(range.head);
+      for (const m of line.text.matchAll(/\[([^\]\n]*)\]\([^)\n]*\)/g)) {
+        const start = line.from + m.index;
+        const end = start + m[0].length;
+        if (range.head >= start && range.head <= end) {
+          return { changes: { from: start, to: end, insert: m[1]! }, range: EditorSelection.cursor(start + m[1]!.length) };
+        }
+      }
+    }
     const existing = MD_LINK.exec(text);
     if (existing) {
       const label = existing[1]!;
@@ -215,6 +262,11 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
     const rest = line.text.slice(indent);
     const owned = format.owned.exec(rest)?.[0] ?? '';
     changes.push({ from: line.from + indent, to: line.from + indent + owned.length, insert: allHave ? '' : format.prefix(index) });
+    if (id.startsWith('heading')) {
+      // An ATX heading may carry closing hashes (`## Title ##`); they go with the opening ones.
+      const closing = /\s+#+\s*$/.exec(rest.slice(owned.length));
+      if (closing) changes.push({ from: line.to - closing[0].length, to: line.to });
+    }
   });
   view.dispatch({ changes, scrollIntoView: true, userEvent: 'input.format' });
   return true;
@@ -225,7 +277,7 @@ export const FORMAT_COMMANDS: readonly FormatCommand[] = [
   { id: 'italic', label: 'Italic', keys: 'Mod-i', run: (view) => toggleInline(view, '*') },
   { id: 'underline', label: 'Underline', keys: 'Mod-u', run: (view) => toggleInline(view, '<u>', '</u>') },
   { id: 'strikethrough', label: 'Strikethrough', keys: 'Mod-Shift-x', run: (view) => toggleInline(view, '~~') },
-  { id: 'code', label: 'Inline code', keys: 'Mod-`', run: (view) => toggleInline(view, '`') },
+  { id: 'code', label: 'Inline code', keys: 'Mod-`', run: toggleCode },
   { id: 'link', label: 'Link', keys: 'Mod-k', run: insertLink },
   { id: 'heading1', label: 'Heading 1', keys: 'Mod-Alt-1', run: (view) => toggleLines(view, 'heading1') },
   { id: 'heading2', label: 'Heading 2', keys: 'Mod-Alt-2', run: (view) => toggleLines(view, 'heading2') },
