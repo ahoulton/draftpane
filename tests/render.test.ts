@@ -84,6 +84,14 @@ describe('renderMarkdown', () => {
     expect(marked.map((el) => el.className)).toEqual(['katex', 'katex-display']);
   });
 
+  it('leaves invalid math unmarked, since its source is shown as text', async () => {
+    const root = document.createElement('div');
+    root.innerHTML = await renderMarkdown('Bad $\\frac{$ here');
+    const error = root.querySelector('.katex-error');
+    expect(error).not.toBeNull();
+    expect(isMarkedMath(error!)).toBe(false);
+  });
+
   it('renders single-line display math blocks', async () => {
     const html = await renderMarkdown('$$x^2 + y^2 = z^2$$');
     expect(html).toContain('class="katex-display"');

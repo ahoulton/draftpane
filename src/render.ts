@@ -276,7 +276,9 @@ function renderKatexSlot(latex: string, displayMode: boolean, env: MathRenderEnv
   });
   if (displayMode && rendered.includes('<span class="katex-html" aria-hidden="true"></span>')) return '';
   // Slots are filled in after sanitizing, so the mark cannot come from the document itself.
-  const id = env.slots.push(markMath(rendered)) - 1;
+  // Invalid LaTeX renders as its source in a katex-error span: visible text, so left unmarked
+  // and searchable.
+  const id = env.slots.push(rendered.startsWith('<span class="katex-error"') ? rendered : markMath(rendered)) - 1;
   return displayMode ? `<div data-dp-math="${env.nonce}-${id}"></div>\n` : `<span data-dp-math="${env.nonce}-${id}"></span>`;
 }
 
