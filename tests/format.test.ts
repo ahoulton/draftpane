@@ -279,6 +279,16 @@ describe('audit: delimiters at the selection edge', () => {
   });
 });
 
+describe('audit: empty headings', () => {
+  it('toggles an empty ATX heading', () => {
+    expect(apply('heading2', '##', 1).text).toBe('');
+    expect(apply('heading1', '##', 1).text).toBe('# ');
+    expect(apply('heading1', '# #', 1).text).toBe('');
+    expect(apply('heading1', '#tag', 1).text).toBe('# #tag');
+    expect(apply('heading1', '# C#', 3).text).toBe('C#');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');
