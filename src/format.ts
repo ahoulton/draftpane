@@ -173,21 +173,45 @@ function removeMarkers(from: number, to: number, openLen: number, inside: boolea
 
 /** Toggles a literal marker pair (underline) around the target, or inserts an empty pair at a cursor. */
 function toggleLiteral(view: EditorView, open: string, close: string): boolean {
-  return runPerRange(view, (state, range) => {
+  return runPerRange(view, (state, range, claim) => {
+    // A cursor or selection between an opening and closing tag in the same paragraph removes both tags.
+    const block = ancestors(state, range.from, 1).find((node) => TEXT_BLOCK.test(node.name));
+    if (block && block.from <= range.from && range.to <= block.to) {
+      const text = state.sliceDoc(block.from, block.to).toLowerCase();
+      const start = range.from - block.from;
+      const end = range.to - block.from;
+      const o = start >= open.length ? text.lastIndexOf(open, start - open.length) : -1;
+      const c = text.indexOf(close, end);
+      if (
+        o >= 0 && c >= 0 &&
+        !text.slice(o + open.length, start).includes(close) && !text.slice(end, c).includes(open) &&
+        !text.slice(start, end).includes(open) && !text.slice(start, end).includes(close) &&
+        inlineSafeAt(state, block.from + o, 1, true) && inlineSafeAt(state, block.from + c, 1, true)
+      ) {
+        if (!claim(`Tags:${block.from + o}`)) return noop(range);
+        const set = state.changes([
+          { from: block.from + o, to: block.from + o + open.length },
+          { from: block.from + c, to: block.from + c + close.length },
+        ]);
+        return { changes: set, range: EditorSelection.range(set.mapPos(range.from, 1), set.mapPos(range.to, -1)) };
+      }
+    }
     if (range.empty && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + close.length) === close) {
       return removeMarkers(range.from, range.to, open.length, false, close.length);
     }
-    const target = inlineTarget(state, range, true);
-    if (!target) return noop(range);
-    const { from, to } = target;
-    const inside = state.sliceDoc(from, to);
-    if (inside.length >= open.length + close.length && inside.startsWith(open) && inside.endsWith(close)) {
-      return removeMarkers(from, to, open.length, true, close.length);
+    // Removing existing tags may touch HTML tags; adding new ones never may.
+    const existing = inlineTarget(state, range, true);
+    if (existing) {
+      const inside = state.sliceDoc(existing.from, existing.to);
+      if (inside.length >= open.length + close.length && inside.startsWith(open) && inside.endsWith(close)) {
+        return removeMarkers(existing.from, existing.to, open.length, true, close.length);
+      }
+      if (state.sliceDoc(Math.max(0, existing.from - open.length), existing.from) === open && state.sliceDoc(existing.to, existing.to + close.length) === close) {
+        return removeMarkers(existing.from, existing.to, open.length, false, close.length);
+      }
     }
-    if (state.sliceDoc(Math.max(0, from - open.length), from) === open && state.sliceDoc(to, to + close.length) === close) {
-      return removeMarkers(from, to, open.length, false, close.length);
-    }
-    return addMarkers(from, to, open, close);
+    const target = inlineTarget(state, range);
+    return target ? addMarkers(target.from, target.to, open, close) : noop(range);
   });
 }
 
@@ -374,7 +398,7 @@ function lineFormat(id: string): LineFormat {
     case 'taskList':
       return { owned: LIST_PREFIX, conflicts: HEADING_OR_QUOTE, prefix: () => '- [ ] ', has: (rest) => /^[-*+]\s+\[[ xX]\]\s+/.test(rest) };
     case 'quote':
-      return { owned: /^>\s?/, conflicts: /^$/, prefix: () => '> ', has: (rest) => rest.startsWith('>') };
+      return { owned: /^>\s?/, conflicts: /(?!)/, prefix: () => '> ', has: (rest) => rest.startsWith('>') };
     default:
       return heading(Number(id.slice(-1)));
   }
