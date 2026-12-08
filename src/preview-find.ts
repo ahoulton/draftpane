@@ -13,6 +13,7 @@ import {
   type Match,
 } from './find';
 import { FIND_REFRESH_MS, LARGE_DOC, LARGE_DOC_INPUT_MS, type FindMemory } from './find-panel';
+import { isMarkedMath } from './math-mark';
 import { createFindPanelDom, panelOverlap, primaryModifier, renderCount, renderOptions, type FindPanelDom } from './find-ui';
 
 /**
@@ -105,8 +106,9 @@ function unrendered(el: Element): boolean {
 
 /** Rendered but not searched: a boundary between the text before and after it. */
 function opaque(el: Element): boolean {
-  // KaTeX renders each formula twice (MathML and HTML); neither reads like its source.
-  return OPAQUE.has(el.localName) || el.classList.contains('katex');
+  // KaTeX renders each formula twice (MathML and HTML); neither reads like its source. Only the
+  // app's own (marked) output counts: the author's raw HTML may reuse the class names.
+  return OPAQUE.has(el.localName) || isMarkedMath(el);
 }
 
 /**
@@ -176,7 +178,14 @@ export function indexPreview(root: HTMLElement): PreviewIndex {
         }
         const block = BLOCKS.has(el.tagName);
         if (block) boundary();
-        walk(el, pre || el.tagName === 'PRE');
+        if (el.tagName === 'DETAILS' && !el.hasAttribute('open')) {
+          // A closed <details> shows only its first <summary>; loose text in it is hidden too,
+          // and text nodes have no visibility of their own to check.
+          const summary = [...el.children].find((c) => c.tagName === 'SUMMARY');
+          if (summary && !unrendered(summary)) walk(summary, pre);
+        } else {
+          walk(el, pre || el.tagName === 'PRE');
+        }
         if (block) boundary();
       }
     }
@@ -256,6 +265,12 @@ export class PreviewFind {
    * the selection the panel was opened with and overwrite whatever was typed since.
    */
   private selectionMoved = false;
+  /**
+   * Set when the panel opens while the preview is still empty because it is being rendered
+   * (switching to Read mode with find open): the first re-index then moves to a match, as
+   * opening would have. Later re-indexes (a <details> toggled, say) never move or scroll.
+   */
+  private moveWhenRendered = false;
   private readonly onSelectionChange = (event: Event): void => {
     // Selection changes inside text fields (the find input itself) fire on that field instead.
     if (event.target !== document) return;
@@ -292,7 +307,10 @@ export class PreviewFind {
   open({ seed = true, focus = true }: OpenOptions = {}): void {
     this.typed.flush();
     const opening = !this.ui;
-    if (opening) this.index = indexPreview(this.preview);
+    if (opening) {
+      this.index = indexPreview(this.preview);
+      this.moveWhenRendered = this.preview.firstChild === null;
+    }
     const seeded = seed && this.index && (opening || this.selectionMoved) ? this.selectionSeed(this.index) : null;
     this.selectionMoved = false;
     if (seeded !== null) this.memory.options = seeded;
@@ -331,6 +349,7 @@ export class PreviewFind {
     window.removeEventListener('resize', this.onResize);
     document.removeEventListener('selectionchange', this.onSelectionChange);
     this.selectionMoved = false;
+    this.moveWhenRendered = false;
     this.ui.dom.remove();
     this.ui = null;
     this.index = null;
@@ -448,10 +467,12 @@ export class PreviewFind {
   private rebuild(): void {
     if (!this.ui) return;
     const previous = this.current;
+    const move = this.moveWhenRendered;
+    this.moveWhenRendered = false;
     this.index = indexPreview(this.preview);
     this.current = null;
-    this.search(false);
-    if (previous && this.list && this.list.indexOf(previous.from, previous.to) >= 0) {
+    this.search(move);
+    if (!move && previous && this.list && this.list.indexOf(previous.from, previous.to) >= 0) {
       this.current = previous;
       this.render();
     }

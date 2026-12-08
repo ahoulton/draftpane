@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { renderMarkdown } from '../src/render';
+import { MATH_MARK_ATTR, isMarkedMath } from '../src/math-mark';
 
 describe('renderMarkdown', () => {
   it('renders headings, emphasis and code', async () => {
@@ -74,6 +75,13 @@ describe('renderMarkdown', () => {
     expect(html).toContain('class="katex"');
     expect(html).toContain('class="katex-display"');
     expect(html).toContain('<math');
+  });
+
+  it('marks its own math output so preview find can tell it from author HTML', async () => {
+    const root = document.createElement('div');
+    root.innerHTML = await renderMarkdown(`Inline $x$ and <span class="katex" ${MATH_MARK_ATTR}="guess">forged</span>\n\n$$\ny\n$$`);
+    const marked = [...root.querySelectorAll(`[${MATH_MARK_ATTR}]`)].filter(isMarkedMath);
+    expect(marked.map((el) => el.className)).toEqual(['katex', 'katex-display']);
   });
 
   it('renders single-line display math blocks', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_FIND_OPTIONS } from '../src/find';
 import { FIND_REFRESH_MS, type FindMemory } from '../src/find-panel';
+import { MATH_MARK, MATH_MARK_ATTR } from '../src/math-mark';
 import { PreviewFind, flatPosition, indexPreview, previewPlaceholder, rangeFor } from '../src/preview-find';
 
 function html(markup: string): HTMLElement {
@@ -9,6 +10,9 @@ function html(markup: string): HTMLElement {
   document.body.append(root);
   return root;
 }
+
+/** KaTeX output as the renderer inserts it: marked as the app's own. */
+const math = (inner: string) => `<span class="katex" ${MATH_MARK_ATTR}="${MATH_MARK}">${inner}</span>`;
 
 const text = (markup: string) => indexPreview(html(markup)).state.doc.toString();
 
@@ -53,15 +57,23 @@ describe('indexPreview', () => {
   });
 
   it('leaves out math, hidden content and the empty-preview placeholder', () => {
-    expect(text('<p>x <span class="katex"><span>mathml</span></span> y</p><p hidden>secret</p><script>z</script>')).toBe('x \ny\n');
+    expect(text(`<p>x ${math('<span>mathml</span>')} y</p><p hidden>secret</p><script>z</script>`)).toBe('x \ny\n');
     expect(text('<p>a<span hidden>b</span>c</p>')).toBe('ac\n');
     const root = html('');
     root.append(previewPlaceholder('Nothing to read yet.'));
     expect(indexPreview(root).state.doc.toString()).toBe('');
   });
 
-  it('searches author content that happens to use the placeholder class', () => {
+  it('searches author content that happens to use the placeholder or KaTeX classes', () => {
     expect(text('<p class="preview-empty">Notes</p>')).toBe('Notes\n');
+    expect(text('<p>a <span class="katex">mine</span></p>')).toBe('a mine\n');
+    expect(text(`<p>a <span class="katex" ${MATH_MARK_ATTR}="guess">mine</span></p>`)).toBe('a mine\n');
+  });
+
+  it('indexes only the summary of a closed <details>', () => {
+    expect(text('<details><summary>Title</summary>\nhidden text\n<p>more</p></details><p>after</p>')).toBe('Title\nafter\n');
+    expect(text('<details open><summary>Title</summary>\nshown\n</details>')).toBe("Title\nshown \n");
+    expect(text('<details>loose only</details><p>x</p>')).toBe('x\n');
   });
 
   it('keeps one break per <br>, so blank lines survive', () => {
@@ -69,7 +81,7 @@ describe('indexPreview', () => {
   });
 
   it('makes math, images and other unsearched content a boundary', () => {
-    expect(text('<p>foo<span class="katex"><span>x</span></span>bar</p>')).toBe('foo\nbar\n');
+    expect(text(`<p>foo${math('<span>x</span>')}bar</p>`)).toBe('foo\nbar\n');
     expect(text('<p>foo<img alt="">bar</p>')).toBe('foo\nbar\n');
     expect(text('<p><img alt="">foo</p>')).toBe('foo\n');
   });
@@ -125,7 +137,7 @@ describe('PreviewFind', () => {
   });
 
   it('never matches across blocks or inside math', () => {
-    const { find, type, count } = setup('<p>end</p><p>start</p><p><span class="katex">end start</span></p>');
+    const { find, type, count } = setup(`<p>end</p><p>start</p><p>${math('end start')}</p>`);
     find.open();
     type('end start');
     expect(count()).toBe('No results');
@@ -147,7 +159,7 @@ describe('PreviewFind', () => {
   });
 
   it('never matches across math or from a code block into the next block', () => {
-    const { find, type, count } = setup('<p>foo<span class="katex"><span>x</span></span>bar</p><pre><code>a\n</code></pre><p>b</p>', { regexp: true });
+    const { find, type, count } = setup(`<p>foo${math('<span>x</span>')}bar</p><pre><code>a\n</code></pre><p>b</p>`, { regexp: true });
     find.open();
     type('foobar');
     expect(count()).toBe('No results');
@@ -273,6 +285,31 @@ describe('PreviewFind', () => {
     preview.innerHTML = '<p>foo</p><p>foo</p>';
     await vi.advanceTimersByTimeAsync(FIND_REFRESH_MS);
     expect(count()).toBe('1 of 2');
+  });
+
+  it('selects a match once a preview that was still rendering when find opened is filled in', async () => {
+    vi.useFakeTimers();
+    const { find, preview, count } = setup('', { search: 'foo' });
+    expect(preview.firstChild).toBeNull();
+    find.open({ seed: false });
+    expect(count()).toBe('No results');
+    preview.innerHTML = '<p>foo</p><details><summary>s</summary><p>foo</p></details>';
+    await vi.advanceTimersByTimeAsync(FIND_REFRESH_MS);
+    expect(count()).toBe('1 of 1');
+    // Later re-indexes keep the current match rather than moving again.
+    preview.querySelector('details')!.open = true;
+    await vi.advanceTimersByTimeAsync(FIND_REFRESH_MS);
+    expect(count()).toBe('1 of 2');
+  });
+
+  it('does not move on a re-index when it opened on a rendered preview with no current match', async () => {
+    vi.useFakeTimers();
+    const { find, preview, count } = setup('<p>bar</p>', { search: 'foo' });
+    find.open({ seed: false });
+    expect(count()).toBe('No results');
+    preview.innerHTML = '<p>foo</p>';
+    await vi.advanceTimersByTimeAsync(FIND_REFRESH_MS);
+    expect(count()).toBe('1 result');
   });
 
   it('opens when stepping while closed, and closing twice is harmless', () => {
