@@ -204,6 +204,29 @@ describe('review fixes, round six', () => {
   });
 });
 
+describe('review fixes, round seven', () => {
+  it('does not format inside an inline code span', () => {
+    expect(apply('bold', '`word`', 1, 5).text).toBe('`word`');
+    expect(apply('italic', 'a `word` b', 5).text).toBe('a `word` b');
+  });
+  it('unwraps an inline code span from inside it', () => {
+    expect(apply('code', '`word`', 3).text).toBe('word');
+    expect(apply('code', 'a `word` b', 4, 6).text).toBe('a word b');
+    expect(apply('code', '`` `x ``', 4).text).toBe('`x');
+  });
+  it('lets only one of several cursors edit a shared node', () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: '**word**',
+        selection: EditorSelection.create([EditorSelection.cursor(3), EditorSelection.cursor(5)]),
+        extensions: [markdown({ base: markdownLanguage }), EditorState.allowMultipleSelections.of(true)],
+      }),
+    });
+    expect(() => runFormat(view, 'bold')).not.toThrow();
+    expect(view.state.doc.toString()).toBe('word');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');
