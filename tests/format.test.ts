@@ -128,6 +128,43 @@ describe('review fixes, round two', () => {
   });
 });
 
+describe('review fixes, round three', () => {
+  it('formats blocks without a blank line separately and skips their prefixes', () => {
+    const doc = '# Head\ntext\n- item';
+    const r = apply('bold', doc, 0, doc.length);
+    expect(r.text).toBe('# **Head**\n**text**\n- **item**');
+    expect(apply('bold', r.text, r.from, r.to).text).toBe(doc);
+  });
+  it('leaves code blocks alone', () => {
+    const doc = '```\n# c\n```';
+    expect(apply('heading1', doc, 6).text).toBe(doc);
+    expect(apply('bold', 'a\n```\nb\n```', 0, 11).text).toBe('**a**\n```\nb\n```');
+  });
+});
+
+describe('review fixes, round four', () => {
+  it('treats underscore emphasis as active', () => {
+    expect(apply('italic', '_word_', 1, 5).text).toBe('word');
+    expect(apply('bold', '__word__', 2, 6).text).toBe('word');
+    expect(apply('italic', '_word_', 0, 6).text).toBe('word');
+  });
+  it('wraps destinations with unbalanced parentheses in angle brackets', () => {
+    expect(apply('link', 'https://a.dev/x)', 0, 16).text).toBe('[](<https://a.dev/x)>)');
+    expect(apply('link', 'https://a.dev', 0, 13).text).toBe('[](https://a.dev)');
+  });
+  it('converts and toggles setext headings without leaving the underline', () => {
+    expect(apply('heading2', 'Title\n=====', 2).text).toBe('## Title');
+    expect(apply('heading1', 'Title\n=====', 2).text).toBe('Title');
+    expect(apply('heading2', 'Title\n-----', 2).text).toBe('Title');
+    expect(apply('heading1', 'Title\n=====\nnext', 0, 11).text).toBe('Title\nnext');
+  });
+  it('still resolves links in a large document', () => {
+    const doc = `${'filler line\n'.repeat(5000)}[site](https://a.dev)`;
+    const start = doc.length - 21;
+    expect(apply('link', doc, start + 3).text.endsWith('site')).toBe(true);
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');
