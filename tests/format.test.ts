@@ -165,6 +165,28 @@ describe('review fixes, round four', () => {
   });
 });
 
+describe('review fixes, round five', () => {
+  it('toggles headings inside blockquotes and lists', () => {
+    expect(apply('heading2', '> ## Title', 8).text).toBe('> Title');
+    expect(apply('heading2', '> Title', 4).text).toBe('> ## Title');
+    expect(apply('heading1', '- Item', 3).text).toBe('- # Item');
+  });
+  it('skips selections inside a single code line', () => {
+    const doc = '```\nabc\n```';
+    expect(apply('bold', doc, 4, 7).text).toBe(doc);
+  });
+  it('escapes unmatched brackets in link labels only', () => {
+    expect(apply('link', 'a]b', 0, 3).text).toBe('[a\\]b]()');
+    expect(apply('link', 'a[b]c', 0, 5).text).toBe('[a[b]c]()');
+  });
+  it('splits emphasis around a partial selection', () => {
+    expect(apply('bold', '**word**', 3, 5).text).toBe('**w**or**d**');
+    expect(apply('bold', '**word**', 2, 4).text).toBe('wo**rd**');
+    expect(apply('italic', '_word_', 1, 3).text).toBe('wo_rd_');
+    expect(apply('bold', '**word**', 4).text).toBe('word');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');
