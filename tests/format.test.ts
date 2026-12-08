@@ -264,6 +264,21 @@ describe('audit: literal text and blocks', () => {
   });
 });
 
+describe('audit: delimiters at the selection edge', () => {
+  it('leaves code alone next to an unmatched backtick', () => {
+    expect(apply('code', 'a x` b', 2, 3).text).toBe('a x` b');
+    expect(apply('code', 'a `x b', 3, 4).text).toBe('a `x b');
+  });
+  it('leaves a link label ending in a backslash alone', () => {
+    expect(apply('link', 'a\\', 0, 2).text).toBe('a\\');
+    expect(apply('link', 'a\\\\b', 0, 4).text).toBe('[a\\\\b]()');
+  });
+  it('unwraps underline from inside the span', () => {
+    expect(apply('underline', '<u>word</u>', 5).text).toBe('word');
+    expect(apply('underline', '<u>word</u>', 4, 6).text).toBe('word');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');
