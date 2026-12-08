@@ -50,7 +50,7 @@ Zero-framework vanilla TypeScript application built around CodeMirror 6 and `mar
   - `tests/files.test.ts`: Picker options, `<input type="file">` fallback, launch queue, folder listing, and untitled file creation.
   - `tests/folder-tree.test.ts`: Folder tree rows: folders-first nesting, collapsed folders hiding their contents, ancestor reveal.
   - `tests/sw-build.test.ts`: Service worker cache name injection (runs in `node`).
-  - `src/toolbar.ts`: Formatting toolbar (`createToolbar`): buttons and heading select built from `FORMAT_COMMANDS`, tooltips show shortcuts, roving tabindex, shown only in Write mode.
+  - `src/toolbar.ts`: Formatting toolbar (`createToolbar`): buttons built from `FORMAT_COMMANDS`, tooltips show shortcuts, roving tabindex, shown only in Write mode.
   - `tests/toolbar.test.ts`: Toolbar buttons, tooltips, enabled state, and keyboard navigation.
   - `tests/format.test.ts`: Formatting command toggling, links, line prefixes.
   - `tests/stats.test.ts`: Word counting edge cases (links, HTML tags, hyphens) and reading time heuristics.

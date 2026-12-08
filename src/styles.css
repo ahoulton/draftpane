@@ -235,8 +235,7 @@ body {
   overflow-x: auto;
 }
 
-.toolbar-button,
-.toolbar-select {
+.toolbar-button {
   height: 28px;
   border: 0;
   border-radius: 6px;
@@ -266,20 +265,12 @@ body {
   stroke-linejoin: round;
 }
 
-.toolbar-select {
-  flex: none;
-  width: 88px;
-  padding: 0 6px;
-}
-
-.toolbar-button:hover,
-.toolbar-select:hover {
+.toolbar-button:hover {
   background: var(--surface);
   color: var(--fg);
 }
 
-.toolbar-button:focus-visible,
-.toolbar-select:focus-visible {
+.toolbar-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
