@@ -36,13 +36,33 @@ export interface FormatCommand {
   run: (view: EditorView) => boolean;
 }
 
-type Dispatcher = (state: EditorView['state'], range: SelectionRange) => { changes: ChangeSpec; range: SelectionRange };
+type State = EditorView['state'];
+type Result = { changes: ChangeSpec; range: SelectionRange };
+
+/*
+ * Design rule: a command either does exactly the right thing or leaves the document untouched.
+ * Anything not listed as supported below is a deliberate no-op (the shortcut is still consumed),
+ * so Markdown corner cases can never produce broken markup.
+ *
+ * Inline formatting (bold, italic, underline, strikethrough, code, link) supports a cursor or a
+ * selection inside plain paragraph or heading text, within one line or within one paragraph.
+ * It does nothing in code blocks, tables, HTML, inside code spans, links' URLs or images, or
+ * across blocks.
+ *
+ * Line formatting (headings, lists, quote) supports paragraph, ATX heading and blank lines. It does
+ * nothing on code blocks, setext headings, tables, rules or HTML, and nothing when the lines
+ * already carry a conflicting prefix (for example a heading on a list item).
+ */
 
 function editable(view: EditorView): boolean {
   return !view.state.readOnly;
 }
 
-function runPerRange(view: EditorView, fn: Dispatcher): boolean {
+function noop(range: SelectionRange): Result {
+  return { changes: [], range };
+}
+
+function runPerRange(view: EditorView, fn: (state: State, range: SelectionRange) => Result): boolean {
   if (!editable(view)) return false;
   const spec: TransactionSpec = {
     ...view.state.changeByRange((range) => fn(view.state, range)),
@@ -53,143 +73,81 @@ function runPerRange(view: EditorView, fn: Dispatcher): boolean {
   return true;
 }
 
-/** Shrinks a range so it no longer starts or ends on whitespace (`** word **` is not bold). */
-function trimRange(state: EditorView['state'], range: SelectionRange): { from: number; to: number } {
-  let { from, to } = range;
-  const text = state.sliceDoc(from, to);
-  if (text.trim() === '') return { from: range.to, to: range.to };
-  from += text.length - text.trimStart().length;
-  to -= text.length - text.trimEnd().length;
-  return { from, to };
-}
-
-type Result = ReturnType<Dispatcher>;
+type TreeNode = NonNullable<ReturnType<ReturnType<typeof treeUpTo>['resolveInner']>>;
 
 /** The syntax tree parsed up to `upto`, falling back to whatever is already parsed, so large documents never block or yield nothing. */
-function treeUpTo(state: EditorView['state'], upto: number) {
+function treeUpTo(state: State, upto: number) {
   return ensureSyntaxTree(state, Math.min(state.doc.length, upto), 50) ?? syntaxTree(state);
 }
 
-const LINE_PREFIX = /^\s*(?:>\s?)*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)?(?:#{1,6}\s+)?/;
+function ancestors(state: State, pos: number, side: -1 | 1): TreeNode[] {
+  const out: TreeNode[] = [];
+  for (let node: TreeNode | null = treeUpTo(state, pos + 1).resolveInner(pos, side); node; node = node.parent) out.push(node);
+  return out;
+}
 
-/** Whether a position sits inside a fenced or indented code block, whose text is literal. */
-function inCodeBlock(state: EditorView['state'], pos: number): boolean {
-  const tree = treeUpTo(state, pos + 1);
-  for (let node = tree.resolveInner(pos, 1) as { name: string; parent: unknown } | null; node; node = node.parent as typeof node) {
-    if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true;
-  }
-  return false;
+/** Nodes whose text is literal or structural, so inline markers must not be inserted inside them. */
+/** Block-level nodes that are not plain paragraphs or ATX headings; commands leave them alone. */
+const BLOCK_BLOCKERS = new Set([
+  'FencedCode', 'CodeBlock', 'HTMLBlock', 'CommentBlock', 'Table', 'TableHeader', 'TableRow', 'TableCell', 'HorizontalRule',
+  'SetextHeading1', 'SetextHeading2', 'LinkReference', 'ProcessingInstructionBlock',
+]);
+/** Blocks made of plain inline text: paragraphs, ATX headings and task list items. */
+const TEXT_BLOCK = /^(?:Paragraph|Task|ATXHeading[1-6])$/;
+const INLINE_BLOCKERS = new Set([
+  ...BLOCK_BLOCKERS, 'InlineCode', 'CodeText', 'CodeMark', 'URL', 'LinkTitle', 'LinkLabel', 'Image', 'Autolink', 'HTMLTag', 'Comment', 'Escape', 'Entity',
+]);
+
+/** Whether an inline marker may be inserted at `pos`: plain paragraph or ATX heading text only. */
+function inlineSafeAt(state: State, pos: number, side: -1 | 1, allowTags = false): boolean {
+  const chain = ancestors(state, pos, side);
+  // A bare URL is plain text; the URL of a link or image is not.
+  const blocked = (node: TreeNode): boolean => (node.name === 'URL' ? ['Link', 'Image', 'LinkReference'].includes(node.parent?.name ?? '') : INLINE_BLOCKERS.has(node.name) && !(allowTags && node.name === 'HTMLTag'));
+  if (chain.some(blocked)) return false;
+  return chain.some((node) => TEXT_BLOCK.test(node.name));
+}
+
+/** Trims whitespace from a non-empty range so `** word **` is never produced. */
+function trimRange(state: State, range: SelectionRange): { from: number; to: number } {
+  const text = state.sliceDoc(range.from, range.to);
+  const lead = text.length - text.trimStart().length;
+  return { from: range.from + lead, to: range.to - (text.length - text.trimEnd().length) };
 }
 
 /**
- * Applies an inline edit to each line of a multi-line selection separately, inside the line's
- * block markers. Markers cannot pair across Markdown blocks (blank lines, headings, list items),
- * and a line's own `# `, `- ` or `> ` prefix is not text to format. Lines in code blocks are skipped.
+ * Resolves the range an inline command may act on, or null for a no-op: a cursor, or a selection
+ * within a single line or a single paragraph, in plain text.
  */
-function perLine(state: EditorView['state'], range: SelectionRange, apply: (from: number, to: number) => Result): Result {
-  if (range.empty) return inCodeBlock(state, range.from) ? { changes: [], range } : apply(range.from, range.to);
-  // A selection inside one paragraph is one range, so emphasis can span its line breaks (`**first\nsecond**`).
-  const tree = treeUpTo(state, range.to + 1);
-  for (let node = tree.resolveInner(range.from, 1) as { name: string; from: number; to: number; parent: unknown } | null; node; node = node.parent as typeof node) {
-    if (node.name === 'Paragraph') {
-      if (node.from <= range.from && range.to <= node.to) {
-        const whole = trimRange(state, range);
-        return whole.from < whole.to ? apply(whole.from, whole.to) : { changes: [], range };
-      }
-      break;
-    }
+function inlineTarget(state: State, range: SelectionRange, allowTags = false): { from: number; to: number } | null {
+  if (range.empty) {
+    const line = state.doc.lineAt(range.from);
+    // A blank line has no paragraph yet; it is fine unless it sits inside a code block or similar.
+    if (line.text.trim() === '') return lineSupported(state, line) ? { from: range.from, to: range.to } : null;
+    return inlineSafeAt(state, range.from, -1, allowTags) || inlineSafeAt(state, range.from, 1, allowTags) ? { from: range.from, to: range.to } : null;
   }
-  const parts: { from: number; to: number }[] = [];
-  const first = state.doc.lineAt(range.from).number;
-  const last = state.doc.lineAt(range.to).number;
-  for (let n = first; n <= last; n++) {
-    const line = state.doc.line(n);
-    if (inCodeBlock(state, line.from)) continue;
-    const prefix = LINE_PREFIX.exec(line.text)![0];
-    let end = line.to;
-    if (/#{1,6}\s+$/.test(prefix)) end -= /\s+#+\s*$/.exec(line.text.slice(prefix.length))?.[0].length ?? 0;
-    const piece = trimRange(state, EditorSelection.range(Math.max(range.from, line.from + prefix.length), Math.min(range.to, end)));
-    if (piece.from < piece.to) parts.push(piece);
+  const { from, to } = trimRange(state, range);
+  if (from >= to) return null;
+  if (!inlineSafeAt(state, from, 1, allowTags) || !inlineSafeAt(state, to, -1, allowTags)) return null;
+  if (state.doc.lineAt(from).number !== state.doc.lineAt(to).number) {
+    // Across lines, both ends must be in the same paragraph.
+    const a = ancestors(state, from, 1).find((node) => node.name === 'Paragraph');
+    if (!a || a.from > from || a.to < to) return null;
   }
-  if (parts.length === 0) return { changes: [], range };
-  if (parts.length === 1) return apply(parts[0]!.from, parts[0]!.to);
-  const set = state.changes(parts.map((part) => apply(part.from, part.to).changes));
-  // The result includes the markers so repeating the shortcut sees each line as already wrapped.
-  return { changes: set, range: EditorSelection.range(set.mapPos(parts[0]!.from, -1), set.mapPos(parts[parts.length - 1]!.to, 1)) };
+  return { from, to };
 }
 
-/**
- * Toggles a literal inline marker pair (underline, code) around each selection, or inserts an empty pair at a cursor.
- */
-function toggleInline(view: EditorView, open: string, close: string = open): boolean {
-  return runPerRange(view, (state, range) => perLine(state, range, (from, to) => {
-    const inside = state.sliceDoc(from, to);
-    const before = state.sliceDoc(Math.max(0, from - open.length * 4), from);
-    const after = state.sliceDoc(to, to + close.length * 4);
-
-    if (inside.startsWith(open) && inside.endsWith(close) && inside.length >= open.length + close.length) {
-      return removeMarkers(from, to, open.length, true, close.length);
-    }
-    if (before.endsWith(open) && after.startsWith(close)) {
-      return removeMarkers(from, to, open.length, false, close.length);
-    }
-    return addMarkers(from, to, open, close);
-  }));
-}
-
-type SyntaxNode = NonNullable<ReturnType<ReturnType<typeof treeUpTo>['resolveInner']>>;
-
-/**
- * Toggles emphasis, strong or strikethrough using the syntax tree: the enclosing node is found by the
- * parser, so `*` and `_` markers, nesting and `***x***` all work without counting characters.
- */
-function toggleNode(view: EditorView, nodeName: 'Emphasis' | 'StrongEmphasis' | 'Strikethrough', open: string): boolean {
-  const markName = nodeName === 'Strikethrough' ? 'StrikethroughMark' : 'EmphasisMark';
-  return runPerRange(view, (state, range) => perLine(state, range, (from, to) => {
-    const tree = treeUpTo(state, state.doc.lineAt(to).to + 2000);
-    // Cursors and selections count when strictly inside the node's content, or when the selection covers it exactly.
-    for (let node: SyntaxNode | null = tree.resolveInner(from, 1); node; node = node.parent) {
-      if (node.name !== nodeName || node.from > from || node.to < to) continue;
-      const marks: { from: number; to: number }[] = [];
-      for (let child = node.firstChild; child; child = child.nextSibling) if (child.name === markName) marks.push({ from: child.from, to: child.to });
-      if (marks.length < 2) continue;
-      const first = marks[0]!;
-      const last = marks[marks.length - 1]!;
-      // A selection covering only part of the content splits the node (`**w**or**d**`); a cursor or a full cover unwraps it.
-      // Nested markers (`***x***`) count as part of the markup, not as text that would lose its formatting.
-      const text = (a: number, b: number): boolean => /[^*_~]/.test(state.sliceDoc(a, b));
-      const keepLeft = from !== to && text(first.to, from);
-      const keepRight = from !== to && text(to, last.from);
-      const edits: ChangeSpec[] = [
-        keepLeft ? { from, insert: state.sliceDoc(last.from, last.to) } : { from: first.from, to: first.to },
-        keepRight ? { from: to, insert: state.sliceDoc(first.from, first.to) } : { from: last.from, to: last.to },
-      ];
-      const set = state.changes(edits);
-      return { changes: set, range: EditorSelection.range(set.mapPos(from, 1), set.mapPos(to, -1)) };
-    }
-    if (from === to) {
-      // An empty pair like `****` is not parsed as emphasis, so recognise it literally around the cursor.
-      const before = state.sliceDoc(Math.max(0, from - open.length), from);
-      const after = state.sliceDoc(to, to + open.length);
-      if (before === open && after === open) return removeMarkers(from, to, open.length, false);
-    }
-    return addMarkers(from, to, open, open);
-  }));
-}
-
-function addMarkers(from: number, to: number, open: string, close: string): ReturnType<Dispatcher> {
-  const changes: ChangeSpec = [
-    { from, insert: open },
-    { from: to, insert: close },
-  ];
-  // An empty selection puts the cursor between the markers; otherwise keep the text selected.
+function addMarkers(from: number, to: number, open: string, close: string): Result {
   return {
-    changes,
+    changes: [
+      { from, insert: open },
+      { from: to, insert: close },
+    ],
+    // An empty selection puts the cursor between the markers; otherwise keep the text selected.
     range: from === to ? EditorSelection.cursor(from + open.length) : EditorSelection.range(from + open.length, to + open.length),
   };
 }
 
-function removeMarkers(from: number, to: number, openLen: number, inside: boolean, closeLen: number = openLen): ReturnType<Dispatcher> {
+function removeMarkers(from: number, to: number, openLen: number, inside: boolean, closeLen: number = openLen): Result {
   if (inside) {
     return {
       changes: [
@@ -208,39 +166,101 @@ function removeMarkers(from: number, to: number, openLen: number, inside: boolea
   };
 }
 
-function maxRun(text: string, ch: string): number {
+/** Toggles a literal marker pair (underline) around the target, or inserts an empty pair at a cursor. */
+function toggleLiteral(view: EditorView, open: string, close: string): boolean {
+  return runPerRange(view, (state, range) => {
+    if (range.empty && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + close.length) === close) {
+      return removeMarkers(range.from, range.to, open.length, false, close.length);
+    }
+    const target = inlineTarget(state, range, true);
+    if (!target) return noop(range);
+    const { from, to } = target;
+    const inside = state.sliceDoc(from, to);
+    if (inside.length >= open.length + close.length && inside.startsWith(open) && inside.endsWith(close)) {
+      return removeMarkers(from, to, open.length, true, close.length);
+    }
+    if (state.sliceDoc(Math.max(0, from - open.length), from) === open && state.sliceDoc(to, to + close.length) === close) {
+      return removeMarkers(from, to, open.length, false, close.length);
+    }
+    return addMarkers(from, to, open, close);
+  });
+}
+
+/**
+ * Toggles emphasis, strong or strikethrough from the syntax tree: the enclosing node is found by the
+ * parser, so `*` and `_` markers, nesting and `***x***` work without counting characters.
+ */
+function toggleNode(view: EditorView, nodeName: 'Emphasis' | 'StrongEmphasis' | 'Strikethrough', open: string): boolean {
+  const markName = nodeName === 'Strikethrough' ? 'StrikethroughMark' : 'EmphasisMark';
+  return runPerRange(view, (state, range) => {
+    // An empty pair like `****` parses as a rule, not emphasis, so a cursor between the markers is recognised literally first.
+    if (range.empty && state.sliceDoc(Math.max(0, range.from - open.length), range.from) === open && state.sliceDoc(range.from, range.from + open.length) === open) {
+      return removeMarkers(range.from, range.to, open.length, false);
+    }
+    const target = inlineTarget(state, range);
+    if (!target) return noop(range);
+    const { from, to } = target;
+    for (const node of ancestors(state, from, 1)) {
+      if (node.name !== nodeName || node.from > from || node.to < to) continue;
+      const marks: { from: number; to: number }[] = [];
+      for (let child = node.firstChild; child; child = child.nextSibling) if (child.name === markName) marks.push({ from: child.from, to: child.to });
+      if (marks.length < 2) continue;
+      const first = marks[0]!;
+      const last = marks[marks.length - 1]!;
+      // A selection covering only part of the content splits the node (`**w**or**d**`); a cursor or a full cover unwraps it.
+      // Nested markers (`***x***`) count as markup, not as text that would lose its formatting.
+      const text = (a: number, b: number): boolean => /[^*_~]/.test(state.sliceDoc(a, b));
+      const keepLeft = from !== to && text(first.to, from);
+      const keepRight = from !== to && text(to, last.from);
+      const set = state.changes([
+        keepLeft ? { from, insert: state.sliceDoc(last.from, last.to) } : { from: first.from, to: first.to },
+        keepRight ? { from: to, insert: state.sliceDoc(first.from, first.to) } : { from: last.from, to: last.to },
+      ]);
+      return { changes: set, range: EditorSelection.range(set.mapPos(from, 1), set.mapPos(to, -1)) };
+    }
+    // Text that already contains the marker character would pair with the new markers unpredictably.
+    // Leading and trailing runs are existing markup around the selection and are fine.
+    const core = state.sliceDoc(from, to).replace(new RegExp(`^\\${open[0]}+|\\${open[0]}+$`, 'g'), '');
+    if (core.includes(open[0]!)) return noop(range);
+    return addMarkers(from, to, open, open);
+  });
+}
+
+function maxRun(text: string): number {
   let max = 0;
-  for (const m of text.matchAll(new RegExp(`${ch}+`, 'g'))) max = Math.max(max, m[0].length);
+  for (const m of text.matchAll(/`+/g)) max = Math.max(max, m[0].length);
   return max;
 }
 
-function hasRunOfLength(text: string, ch: string, n: number): boolean {
-  return [...text.matchAll(new RegExp(`${ch}+`, 'g'))].some((m) => m[0].length === n);
+function hasRunOfLength(text: string, n: number): boolean {
+  return [...text.matchAll(/`+/g)].some((m) => m[0].length === n);
 }
 
 /**
  * Toggles an inline code span. The delimiter is one backtick longer than the longest run in the
  * text, and content that starts or ends with a backtick is padded with a space, as CommonMark requires.
+ * Unlike the other inline commands it may also act inside an existing code span, to remove it.
  */
 function toggleCode(view: EditorView): boolean {
-  return runPerRange(view, (state, range) => perLine(state, range, (from, to) => {
+  return runPerRange(view, (state, range) => {
+    const { from, to } = range.empty ? range : trimRange(state, range);
+    if (!range.empty && from >= to) return noop(range);
     const inside = state.sliceDoc(from, to);
-
     const wrapped = /^(`+)( ?)([\s\S]*?)\2\1$/.exec(inside);
-    if (wrapped && inside.length > 2 * wrapped[1]!.length && !hasRunOfLength(wrapped[3]!, '`', wrapped[1]!.length)) {
+    if (wrapped && !range.empty && !hasRunOfLength(wrapped[3]!, wrapped[1]!.length) && inside.length > 2 * wrapped[1]!.length) {
       return removeMarkers(from, to, wrapped[1]!.length + wrapped[2]!.length, true);
     }
-    const before = state.sliceDoc(Math.max(0, from - 64), from);
-    const after = state.sliceDoc(to, to + 64);
-    const open = /(`+)( ?)$/.exec(before);
-    const close = /^( ?)(`+)/.exec(after);
-    if (open && close && open[1]!.length === close[2]!.length && open[2]!.length === close[1]!.length && !hasRunOfLength(inside, '`', open[1]!.length)) {
+    const open = /(`+)( ?)$/.exec(state.sliceDoc(Math.max(0, from - 64), from));
+    const close = /^( ?)(`+)/.exec(state.sliceDoc(to, to + 64));
+    if (open && close && open[1]!.length === close[2]!.length && open[2]!.length === close[1]!.length && !hasRunOfLength(inside, open[1]!.length)) {
       return removeMarkers(from, to, open[0].length, false, close[0].length);
     }
-    const delimiter = '`'.repeat(maxRun(inside, '`') + 1);
+    const target = inlineTarget(state, range);
+    if (!target) return noop(range);
+    const delimiter = '`'.repeat(maxRun(inside) + 1);
     const pad = inside.startsWith('`') || inside.endsWith('`') ? ' ' : '';
-    return addMarkers(from, to, delimiter + pad, pad + delimiter);
-  }));
+    return addMarkers(target.from, target.to, delimiter + pad, pad + delimiter);
+  });
 }
 
 /** Backslash-escapes `[` and `]` that have no partner, since they would end or extend the link label early. */
@@ -264,41 +284,38 @@ function escapeBrackets(text: string): string {
 const URL_LIKE = /^(?:https?:\/\/|mailto:)\S+$/i;
 
 /** The inline `[label](url)` link containing the selection (strictly inside it for a cursor), found from the syntax tree. */
-function enclosingLink(state: EditorView['state'], range: SelectionRange): { from: number; to: number; label: string } | null {
-  // Parse only as far as the end of the selection's line plus some slack, not through the end of the document.
+function enclosingLink(state: State, range: SelectionRange): { from: number; to: number; label: string } | null {
   const tree = treeUpTo(state, state.doc.lineAt(range.to).to + 2000);
-  for (let node: { name: string; from: number; to: number; parent: unknown } | null = tree.resolveInner(range.from, 1); node; ) {
-    if (node.name === 'Link') {
-      const link = node as ReturnType<typeof tree.resolveInner>;
-      const inside = range.empty ? range.from > link.from && range.to < link.to : range.from >= link.from && range.to <= link.to;
-      const marks: { from: number; to: number }[] = [];
-      for (let child = link.firstChild; child; child = child.nextSibling) if (child.name === 'LinkMark') marks.push(child);
-      // Four marks means `[…](…)`; reference links like `[a][b]` are left alone.
-      if (inside && marks.length === 4 && state.sliceDoc(marks[2]!.from, marks[2]!.to) === '(') {
-        return { from: link.from, to: link.to, label: state.sliceDoc(marks[0]!.to, marks[1]!.from) };
-      }
+  for (let node = tree.resolveInner(range.from, 1); node; node = node.parent as typeof node) {
+    if (node.name !== 'Link') continue;
+    const inside = range.empty ? range.from > node.from && range.to < node.to : range.from >= node.from && range.to <= node.to;
+    const marks: { from: number; to: number }[] = [];
+    for (let child = node.firstChild; child; child = child.nextSibling) if (child.name === 'LinkMark') marks.push(child);
+    // Four marks means `[…](…)`; reference links like `[a][b]` are left alone.
+    if (inside && marks.length === 4 && state.sliceDoc(marks[2]!.from, marks[2]!.to) === '(') {
+      return { from: node.from, to: node.to, label: state.sliceDoc(marks[0]!.to, marks[1]!.from) };
     }
-    node = (node.parent as typeof node) ?? null;
   }
   return null;
 }
 
 function insertLink(view: EditorView): boolean {
   return runPerRange(view, (state, range) => {
-    const { from, to } = trimRange(state, range);
-    const text = state.sliceDoc(from, to);
     const link = enclosingLink(state, range);
     if (link) {
       return { changes: { from: link.from, to: link.to, insert: link.label }, range: EditorSelection.range(link.from, link.from + link.label.length) };
     }
+    const target = inlineTarget(state, range);
+    if (!target) return noop(range);
+    const { from, to } = target;
+    const text = state.sliceDoc(from, to);
     if (URL_LIKE.test(text)) {
-      // A pasted URL becomes the target; the cursor lands in the empty label.
-      // Parentheses or angle brackets would end the destination early, so wrap it in <…>.
+      // A selected URL becomes the target; parentheses or angle brackets would end it early, so wrap it in <…>.
       const dest = /[()<>]/.test(text) ? `<${text.replace(/[<>]/g, encodeURIComponent)}>` : text;
       return { changes: { from, to, insert: `[](${dest})` }, range: EditorSelection.cursor(from + 1) };
     }
     const insert = `[${escapeBrackets(text)}]()`;
-    // Cursor goes between the parentheses so the URL can be typed straight away.
+    // The cursor goes between the parentheses so the URL can be typed straight away.
     return { changes: { from, to, insert }, range: EditorSelection.cursor(from + insert.length - 1) };
   });
 }
@@ -306,6 +323,8 @@ function insertLink(view: EditorView): boolean {
 interface LineFormat {
   /** Matches the prefix this format owns, after indentation. */
   owned: RegExp;
+  /** Prefixes this format cannot be combined with; a line carrying one is left alone. */
+  conflicts: RegExp;
   /** Builds the prefix for the n-th (0-based) non-blank line. */
   prefix: (index: number) => string;
   /** Whether a line already carries exactly this format (used to toggle it off). */
@@ -313,39 +332,43 @@ interface LineFormat {
 }
 
 const LIST_PREFIX = /^(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d{1,9}[.)]\s+)/;
+const CONTAINER = /^(?:>|[-*+]\s|\d{1,9}[.)]\s)/;
+const HEADING_OR_QUOTE = /^(?:>|#{1,6}\s)/;
 
-function lineFormats(): Record<string, LineFormat> {
+function lineFormat(id: string): LineFormat {
   const heading = (level: number): LineFormat => ({
     owned: /^#{1,6}\s+/,
+    conflicts: CONTAINER,
     prefix: () => `${'#'.repeat(level)} `,
     has: (rest) => new RegExp(`^#{${level}}\\s+`).test(rest),
   });
-  return {
-    heading1: heading(1),
-    heading2: heading(2),
-    heading3: heading(3),
-    heading4: heading(4),
-    heading5: heading(5),
-    heading6: heading(6),
-    bulletList: { owned: LIST_PREFIX, prefix: () => '- ', has: (rest) => /^[-*+]\s+(?!\[[ xX]\]\s)/.test(rest) },
-    numberedList: { owned: LIST_PREFIX, prefix: (i) => `${i + 1}. `, has: (rest) => /^\d{1,9}[.)]\s+/.test(rest) },
-    taskList: { owned: LIST_PREFIX, prefix: () => '- [ ] ', has: (rest) => /^[-*+]\s+\[[ xX]\]\s+/.test(rest) },
-    quote: { owned: /^>\s?/, prefix: () => '> ', has: (rest) => /^>/.test(rest) },
-  };
+  switch (id) {
+    case 'bulletList':
+      return { owned: LIST_PREFIX, conflicts: HEADING_OR_QUOTE, prefix: () => '- ', has: (rest) => /^[-*+]\s+(?!\[[ xX]\]\s)/.test(rest) };
+    case 'numberedList':
+      return { owned: LIST_PREFIX, conflicts: HEADING_OR_QUOTE, prefix: (i) => `${i + 1}. `, has: (rest) => /^\d{1,9}[.)]\s+/.test(rest) };
+    case 'taskList':
+      return { owned: LIST_PREFIX, conflicts: HEADING_OR_QUOTE, prefix: () => '- [ ] ', has: (rest) => /^[-*+]\s+\[[ xX]\]\s+/.test(rest) };
+    case 'quote':
+      return { owned: /^>\s?/, conflicts: /^$/, prefix: () => '> ', has: (rest) => rest.startsWith('>') };
+    default:
+      return heading(Number(id.slice(-1)));
+  }
 }
 
-const LINE_FORMATS = lineFormats();
-
-/** Length of the blockquote and list markers before a heading, so `> ## Title` is recognised as a heading. */
-function containerLength(text: string, heading: boolean): number {
-  if (!heading) return 0;
-  const lead = text.length - text.trimStart().length;
-  return /^(?:>\s?|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*/.exec(text.slice(lead))![0].length;
+/** Whether a line is a plain paragraph line, an ATX heading line, or blank, the only lines line formatting touches. */
+function lineSupported(state: State, line: { from: number; to: number; text: string }): boolean {
+  if (line.text.trim() === '') return !ancestors(state, line.from, 1).some((node) => BLOCK_BLOCKERS.has(node.name));
+  for (const node of ancestors(state, line.to, -1)) {
+    if (TEXT_BLOCK.test(node.name)) return true;
+    if (BLOCK_BLOCKERS.has(node.name)) return false;
+  }
+  return false;
 }
 
-function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
+function toggleLines(view: EditorView, id: FormatId): boolean {
   if (!editable(view)) return false;
-  const format = LINE_FORMATS[id]!;
+  const format = lineFormat(id);
   const { state } = view;
   const lineNumbers = new Set<number>();
   for (const range of state.selection.ranges) {
@@ -355,48 +378,19 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
     for (let n = first; n <= last; n++) lineNumbers.add(n);
   }
   const lines = [...lineNumbers].sort((a, b) => a - b).map((n) => state.doc.line(n));
-  const prose = lines.filter((line) => !inCodeBlock(state, line.from));
-  if (prose.length === 0) return true;
-  const content = prose.filter((line) => line.text.trim() !== '');
-  const targets = content.length > 0 ? content : prose;
+  const content = lines.filter((line) => line.text.trim() !== '');
+  const targets = content.length > 0 ? content : lines;
   const indentOf = (text: string): number => text.length - text.trimStart().length;
+  const restOf = (text: string): string => text.slice(indentOf(text));
 
-  // A setext heading (`Title` over `===`) is one heading: its underline goes when the level changes or toggles off.
-  const level = id.startsWith('heading') ? Number(id.slice(-1)) : 0;
-  const setext = new Map<number, { level: number; underline: { from: number; to: number } }>();
-  const covered = new Set<number>();
-  if (level > 0) {
-    const tree = treeUpTo(state, targets.reduce((max, line) => Math.max(max, line.to), 0) + 1);
-    for (const line of targets) {
-      for (let node = tree.resolveInner(line.from + indentOf(line.text) + containerLength(line.text, true), 1) as ReturnType<typeof tree.resolveInner> | null; node; node = node.parent) {
-        const m = /^SetextHeading([12])$/.exec(node.name);
-        if (!m) continue;
-        const first = state.doc.lineAt(node.from);
-        const underline = state.doc.lineAt(node.to);
-        // Inside a blockquote or list item the prefix would land before the container marker, so leave it alone.
-        let nested = false;
-        for (let up = node.parent; up; up = up.parent) if (up.name === 'Blockquote' || up.name === 'ListItem') nested = true;
-        if (!nested && !setext.has(first.number)) setext.set(first.number, { level: Number(m[1]), underline: { from: underline.from - 1, to: underline.to } });
-        for (let n = first.number; n <= underline.number; n++) covered.add(n);
-        break;
-      }
-    }
-  }
-  const heads = targets.filter((line) => setext.has(line.number) || !covered.has(line.number));
-  const allHave = heads.every((line) => {
-    const info = setext.get(line.number);
-    return info ? info.level === level : format.has(line.text.slice(indentOf(line.text) + containerLength(line.text, level > 0)));
-  });
+  // All or nothing: one unsupported line leaves the whole selection untouched.
+  if (!targets.every((line) => lineSupported(state, line))) return true;
+  if (!targets.every((line) => !format.conflicts.test(restOf(line.text)) || format.has(restOf(line.text)))) return true;
 
+  const allHave = targets.every((line) => format.has(restOf(line.text)));
   const changes: ChangeSpec[] = [];
-  heads.forEach((line, index) => {
-    const info = setext.get(line.number);
-    if (info) {
-      changes.push({ from: info.underline.from, to: info.underline.to });
-      if (!allHave) changes.push({ from: line.from + indentOf(line.text), insert: format.prefix(index) });
-      return;
-    }
-    const indent = indentOf(line.text) + containerLength(line.text, level > 0);
+  targets.forEach((line, index) => {
+    const indent = indentOf(line.text);
     const rest = line.text.slice(indent);
     const owned = format.owned.exec(rest)?.[0] ?? '';
     changes.push({ from: line.from + indent, to: line.from + indent + owned.length, insert: allHave ? '' : format.prefix(index) });
@@ -413,7 +407,7 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
 export const FORMAT_COMMANDS: readonly FormatCommand[] = [
   { id: 'bold', label: 'Bold', keys: 'Mod-b', run: (view) => toggleNode(view, 'StrongEmphasis', '**') },
   { id: 'italic', label: 'Italic', keys: 'Mod-i', run: (view) => toggleNode(view, 'Emphasis', '*') },
-  { id: 'underline', label: 'Underline', keys: 'Mod-u', run: (view) => toggleInline(view, '<u>', '</u>') },
+  { id: 'underline', label: 'Underline', keys: 'Mod-u', run: (view) => toggleLiteral(view, '<u>', '</u>') },
   { id: 'strikethrough', label: 'Strikethrough', keys: 'Mod-Shift-x', run: (view) => toggleNode(view, 'Strikethrough', '~~') },
   { id: 'code', label: 'Inline code', keys: 'Mod-`', run: toggleCode },
   { id: 'link', label: 'Link', keys: 'Mod-k', run: insertLink },
