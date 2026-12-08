@@ -386,10 +386,10 @@ const HEADING_OR_QUOTE = /^(?:>|#{1,6}\s)/;
 
 function lineFormat(id: string): LineFormat {
   const heading = (level: number): LineFormat => ({
-    owned: /^#{1,6}\s+/,
+    owned: /^#{1,6}(?:\s+|$)/,
     conflicts: CONTAINER,
     prefix: () => `${'#'.repeat(level)} `,
-    has: (rest) => new RegExp(`^#{${level}}\\s+`).test(rest),
+    has: (rest) => new RegExp(`^#{${level}}(?:\\s+|$)`).test(rest),
   });
   switch (id) {
     case 'bulletList':
@@ -447,7 +447,7 @@ function toggleLines(view: EditorView, id: FormatId): boolean {
     changes.push({ from: line.from + indent, to: line.from + indent + owned.length, insert: allHave ? '' : format.prefix(index, targets.length > 1 && rest.trim() === '') });
     if (id.startsWith('heading') && owned) {
       // An ATX heading may carry closing hashes (`## Title ##`); they go with the opening ones.
-      const closing = /\s+#+\s*$/.exec(rest.slice(owned.length));
+      const closing = /(?:^|\s+)#+\s*$/.exec(rest.slice(owned.length));
       if (closing) changes.push({ from: line.to - closing[0].length, to: line.to });
     }
   });
