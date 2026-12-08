@@ -289,6 +289,20 @@ describe('audit: empty headings', () => {
   });
 });
 
+describe('audit: markers and offsets', () => {
+  it('only ignores asterisks the parser reports as markers', () => {
+    expect(apply('bold', '*foo', 0, 4).text).toBe('*foo');
+    expect(apply('bold', 'foo*', 0, 4).text).toBe('foo*');
+    expect(apply('italic', '**word**', 0, 8).text).toBe('***word***');
+    expect(apply('strikethrough', '~5 items', 0, 8).text).toBe('~5 items');
+  });
+  it('keeps tag offsets correct next to characters whose case mapping changes length', () => {
+    const doc = 'İ <u>word</u> İ';
+    expect(apply('underline', doc, 7).text).toBe('İ word İ');
+    expect(apply('underline', '<U>x</U> İ', 4).text).toBe('x İ');
+  });
+});
+
 describe('line formatting', () => {
   it('toggles headings and replaces other levels', () => {
     expect(apply('heading2', 'Title', 0).text).toBe('## Title');

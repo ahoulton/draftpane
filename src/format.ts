@@ -183,15 +183,18 @@ function toggleLiteral(view: EditorView, open: string, close: string): boolean {
     // A cursor or selection between an opening and closing tag in the same paragraph removes both tags.
     const block = ancestors(state, range.from, 1).find((node) => TEXT_BLOCK.test(node.name));
     if (block && block.from <= range.from && range.to <= block.to) {
-      const text = state.sliceDoc(block.from, block.to).toLowerCase();
+      // Match tags case-insensitively in the original text, so offsets stay valid for any characters around them.
+      const text = state.sliceDoc(block.from, block.to);
+      const find = (tag: string): number[] => [...text.matchAll(new RegExp(tag.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'gi'))].map((m) => m.index);
+      const opens = find(open);
+      const closes = find(close);
       const start = range.from - block.from;
       const end = range.to - block.from;
-      const o = start >= open.length ? text.lastIndexOf(open, start - open.length) : -1;
-      const c = text.indexOf(close, end);
+      const o = Math.max(-1, ...opens.filter((i) => i + open.length <= start));
+      const c = Math.min(Infinity, ...closes.filter((i) => i >= end));
       if (
-        o >= 0 && c >= 0 &&
-        !text.slice(o + open.length, start).includes(close) && !text.slice(end, c).includes(open) &&
-        !text.slice(start, end).includes(open) && !text.slice(start, end).includes(close) &&
+        o >= 0 && Number.isFinite(c) &&
+        !opens.some((i) => i > o && i < c) && !closes.some((i) => i > o && i < c) &&
         inlineSafeAt(state, block.from + o, 1, true) && inlineSafeAt(state, block.from + c, 1, true)
       ) {
         if (!claim(`Tags:${block.from + o}`)) return noop(range);
@@ -254,10 +257,17 @@ function toggleNode(view: EditorView, nodeName: 'Emphasis' | 'StrongEmphasis' | 
       ]);
       return { changes: set, range: EditorSelection.range(set.mapPos(from, 1), set.mapPos(to, -1)) };
     }
-    // Text that already contains the marker character would pair with the new markers unpredictably.
-    // Leading and trailing runs are existing markup around the selection and are fine.
-    const core = state.sliceDoc(from, to).replace(new RegExp(`^\\${open[0]}+|\\${open[0]}+$`, 'g'), '');
-    if (core.includes(open[0]!)) return noop(range);
+    // Literal marker characters in the text would pair with the new markers unpredictably. Characters the parser
+    // reports as existing emphasis or strikethrough markers are markup, not text, and are ignored.
+    const markup = new Set<number>();
+    treeUpTo(state, to + 1).iterate({
+      from,
+      to,
+      enter: (node) => {
+        if (node.name === 'EmphasisMark' || node.name === 'StrikethroughMark') for (let i = node.from; i < node.to; i++) markup.add(i);
+      },
+    });
+    for (let i = from; i < to; i++) if (state.sliceDoc(i, i + 1) === open[0] && !markup.has(i)) return noop(range);
     return addMarkers(from, to, open, open);
   });
 }
