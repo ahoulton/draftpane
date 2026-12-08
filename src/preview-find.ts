@@ -30,8 +30,17 @@ const BLOCKS = new Set([
   'NAV', 'OL', 'P', 'PRE', 'SECTION', 'SUMMARY', 'TABLE', 'TBODY', 'TD', 'TFOOT', 'TH', 'THEAD', 'TR', 'UL',
 ]);
 
-/** Never searched: not text, or (math) rendered twice and not as the source reads. */
+/** Never searched and never shown: not text. */
 const SKIPPED_TAGS = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT']);
+
+/**
+ * Shown but not searched (by `localName`, which keeps SVG and MathML lowercase): images, media,
+ * form controls and math. They sit between pieces of text on screen, so they act as a boundary.
+ */
+const OPAQUE = new Set([
+  'audio', 'canvas', 'embed', 'iframe', 'img', 'input', 'math', 'meter', 'object', 'progress', 'select', 'svg',
+  'textarea', 'video',
+]);
 
 const MATCH_HIGHLIGHT = 'draftpane-find';
 const CURRENT_HIGHLIGHT = 'draftpane-find-current';
@@ -71,18 +80,25 @@ class PositionMap {
   }
 }
 
-function skipped(el: Element): boolean {
-  if (SKIPPED_TAGS.has(el.tagName)) return true;
-  // KaTeX renders each formula twice (MathML and HTML); neither reads like its source.
-  if (el.classList.contains('katex') || el.classList.contains('preview-empty')) return true;
+/** Not rendered at all, so it neither holds text nor separates the text around it. */
+function unrendered(el: Element): boolean {
+  if (SKIPPED_TAGS.has(el.tagName) || el.classList.contains('preview-empty')) return true;
   if (el instanceof HTMLElement && el.hidden) return true;
-  // Not rendered (display: none, closed <details> content, ...): browsers' own find skips it too.
+  // display: none, closed <details> content, ...: browsers' own find skips it too.
   return typeof el.checkVisibility === 'function' && !el.checkVisibility();
+}
+
+/** Rendered but not searched: a boundary between the text before and after it. */
+function opaque(el: Element): boolean {
+  // KaTeX renders each formula twice (MathML and HTML); neither reads like its source.
+  return OPAQUE.has(el.localName) || el.classList.contains('katex');
 }
 
 /**
  * Flattens the visible text of `root` as it reads on screen: whitespace collapsed outside
- * `<pre>`, a line break at every block boundary and `<br>`, math and hidden content left out.
+ * `<pre>`, hidden content left out. Every boundary in the text (a block's edges, each `<br>`,
+ * and math, images or other content that is shown but not searched) becomes an inserted line
+ * break, which `acceptFor` never lets a match cross.
  */
 export function indexPreview(root: HTMLElement): PreviewIndex {
   const parts: string[] = [];
@@ -91,12 +107,17 @@ export function indexPreview(root: HTMLElement): PreviewIndex {
   const map = new PositionMap();
   /** The last character added, or '' at the start. */
   let last = '';
-  const breakLine = (): void => {
-    if (map.length > 0 && last !== '\n') {
-      parts.push('\n');
-      map.push(-1, 0);
-      last = '\n';
-    }
+  const insertBreak = (): void => {
+    parts.push('\n');
+    map.push(-1, 0);
+    last = '\n';
+  };
+  /**
+   * A boundary between two runs of text: one break, however many edges meet there. A real
+   * newline (the one ending a code block, say) does not count: it is text a regex can match.
+   */
+  const boundary = (): void => {
+    if (map.length > 0 && map.nodeOf[map.length - 1]! >= 0) insertBreak();
   };
   const addText = (text: Text, pre: boolean): void => {
     const data = text.data;
@@ -128,15 +149,20 @@ export function indexPreview(root: HTMLElement): PreviewIndex {
         addText(child as Text, pre);
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const el = child as Element;
-        if (skipped(el)) continue;
+        if (unrendered(el)) continue;
         if (el.tagName === 'BR') {
-          breakLine();
+          // Each <br> is its own line on screen, so consecutive ones each add a break.
+          insertBreak();
+          continue;
+        }
+        if (opaque(el)) {
+          boundary();
           continue;
         }
         const block = BLOCKS.has(el.tagName);
-        if (block) breakLine();
+        if (block) boundary();
         walk(el, pre || el.tagName === 'PRE');
-        if (block) breakLine();
+        if (block) boundary();
       }
     }
   };
@@ -209,6 +235,20 @@ export class PreviewFind {
   private highlighted = 0;
   private allHighlight: Highlight | null = null;
   private returnFocus: HTMLElement | null = null;
+  /**
+   * Whether the reader selected something in the preview since the panel last seeded. Matches
+   * are only highlighted, never selected, so without this a repeated Ctrl+F would reseed from
+   * the selection the panel was opened with and overwrite whatever was typed since.
+   */
+  private selectionMoved = false;
+  private readonly onSelectionChange = (event: Event): void => {
+    // Selection changes inside text fields (the find input itself) fire on that field instead.
+    if (event.target !== document) return;
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount > 0 && this.preview.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+      this.selectionMoved = true;
+    }
+  };
   private overlap = 0;
   private readonly mutations = new MutationObserver((records) => {
     // Our own reserved padding is a style change on the preview itself; ignore it.
@@ -238,9 +278,11 @@ export class PreviewFind {
     this.typed.flush();
     const opening = !this.ui;
     if (opening) this.index = indexPreview(this.preview);
-    const seeded = seed && this.index ? this.selectionSeed(this.index) : null;
+    const seeded = seed && this.index && (opening || this.selectionMoved) ? this.selectionSeed(this.index) : null;
+    this.selectionMoved = false;
     if (seeded !== null) this.memory.options = seeded;
     if (!this.ui) {
+      document.addEventListener('selectionchange', this.onSelectionChange);
       this.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       this.ui = this.createUi();
       this.host.append(this.ui.dom);
@@ -272,6 +314,8 @@ export class PreviewFind {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     window.removeEventListener('resize', this.onResize);
+    document.removeEventListener('selectionchange', this.onSelectionChange);
+    this.selectionMoved = false;
     this.ui.dom.remove();
     this.ui = null;
     this.index = null;

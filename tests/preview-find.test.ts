@@ -53,7 +53,22 @@ describe('indexPreview', () => {
   });
 
   it('leaves out math, hidden content and the empty-preview placeholder', () => {
-    expect(text('<p>x <span class="katex"><span>mathml</span></span> y</p><p hidden>secret</p><p class="preview-empty">Nothing</p><script>z</script>')).toBe('x y\n');
+    expect(text('<p>x <span class="katex"><span>mathml</span></span> y</p><p hidden>secret</p><p class="preview-empty">Nothing</p><script>z</script>')).toBe('x \ny\n');
+    expect(text('<p>a<span hidden>b</span>c</p>')).toBe('ac\n');
+  });
+
+  it('keeps one break per <br>, so blank lines survive', () => {
+    expect(text('<p>a<br><br>b<br></p><p>c</p>')).toBe('a\n\nb\nc\n');
+  });
+
+  it('makes math, images and other unsearched content a boundary', () => {
+    expect(text('<p>foo<span class="katex"><span>x</span></span>bar</p>')).toBe('foo\nbar\n');
+    expect(text('<p>foo<img alt="">bar</p>')).toBe('foo\nbar\n');
+    expect(text('<p><img alt="">foo</p>')).toBe('foo\n');
+  });
+
+  it('keeps a block boundary after the real newline that ends a code block', () => {
+    expect(text('<pre><code>a\n</code></pre><p>b</p>')).toBe('a\n\nb\n');
   });
 
   it('maps matches back to DOM ranges across inline elements', () => {
@@ -124,6 +139,60 @@ describe('PreviewFind', () => {
     expect(count()).toBe('1 of 1');
   });
 
+  it('never matches across math or from a code block into the next block', () => {
+    const { find, type, count } = setup('<p>foo<span class="katex"><span>x</span></span>bar</p><pre><code>a\n</code></pre><p>b</p>', { regexp: true });
+    find.open();
+    type('foobar');
+    expect(count()).toBe('No results');
+    type('foo\\s*bar');
+    expect(count()).toBe('No results');
+    type('a\\n+b');
+    expect(count()).toBe('No results');
+    type('a\\n');
+    expect(count()).toBe('1 of 1');
+  });
+
+  it('does not reseed from the selection it was opened with when Ctrl+F is pressed again', () => {
+    const { find, preview, input, type, memory } = setup('<p>foo bar</p>');
+    const textNode = preview.querySelector('p')!.firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 3);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    find.open();
+    expect(input().value).toBe('foo');
+    type('bar');
+    find.open();
+    expect(input().value).toBe('bar');
+    expect(memory.options.search).toBe('bar');
+    // A selection made since does reseed.
+    const next = document.createRange();
+    next.setStart(textNode, 4);
+    next.setEnd(textNode, 6);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(next);
+    document.dispatchEvent(new Event('selectionchange'));
+    find.open();
+    expect(input().value).toBe('ba');
+  });
+
+  it('ignores selection changes inside the find input', () => {
+    const { find, preview, input, type } = setup('<p>foo bar</p>');
+    const textNode = preview.querySelector('p')!.firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 3);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    find.open();
+    type('bar');
+    input().dispatchEvent(new Event('selectionchange', { bubbles: true }));
+    find.open();
+    expect(input().value).toBe('bar');
+  });
+
   it('keeps a regex when reopened on a selection that is one of its matches', () => {
     const { find, preview, input, memory } = setup('<p>foo bar</p>', { regexp: true, search: 'foo|bar' });
     const textNode = preview.querySelector('p')!.firstChild!;
@@ -139,6 +208,7 @@ describe('PreviewFind', () => {
     range.setEnd(textNode, 3);
     getSelection()!.removeAllRanges();
     getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
     find.open();
     expect(input().value).toBe('oo');
   });
