@@ -1,11 +1,26 @@
-import { EditorSelection, EditorState } from '@codemirror/state';
+import { EditorSelection, EditorState, type TransactionSpec } from '@codemirror/state';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { EditorView } from '@codemirror/view';
+import type { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
 import { FORMAT_COMMANDS, runFormat, type FormatId } from '../src/format';
 
+/**
+ * A DOM-free stand-in for EditorView: the format commands only read `state` and call `dispatch`, and
+ * creating tens of thousands of real views exhausts memory.
+ */
+function stub(state: EditorState): EditorView {
+  const view = {
+    state,
+    dispatch(spec: TransactionSpec) {
+      view.state = view.state.update(spec).state;
+    },
+    destroy() {},
+  };
+  return view as unknown as EditorView;
+}
+
 const make = (doc: string, a: number, b = a): EditorView =>
-  new EditorView({ state: EditorState.create({ doc, selection: EditorSelection.single(a, b), extensions: [markdown({ base: markdownLanguage })] }) });
+  stub(EditorState.create({ doc, selection: EditorSelection.single(a, b), extensions: [markdown({ base: markdownLanguage })] }));
 
 const WORDS = ['word', 'two words', 'a*b', 'x`y', '[x]', 'a]b', '(p)', '😀 e', 'C#', ''];
 const WRAPS = ['%', '# %', '## % ##', '- %', '1. %', '> %', '- [ ] %', '> - %', '    %', '```\n%\n```', '| % |\n|---|', '%\n===', '<div>%</div>', 'before %', '% after', '%\n\nnext', '**%**', '*%*', '_%_', '~~%~~', '`%`', '<u>%</u>', '[%](https://a.dev)', '![%](x.png)', '[%]: https://a.dev', '---'];
@@ -26,7 +41,7 @@ describe('format fuzz', () => {
         ];
         for (const ranges of sets) {
           for (const { id } of FORMAT_COMMANDS) {
-            const view = new EditorView({ state: EditorState.create({ doc, selection: EditorSelection.create(ranges), extensions: [markdown({ base: markdownLanguage }), EditorState.allowMultipleSelections.of(true)] }) });
+            const view = stub(EditorState.create({ doc, selection: EditorSelection.create(ranges), extensions: [markdown({ base: markdownLanguage }), EditorState.allowMultipleSelections.of(true)] }));
             expect(() => runFormat(view, id), `${id} on ${JSON.stringify(doc)}`).not.toThrow();
             view.destroy();
           }
