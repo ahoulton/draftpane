@@ -93,7 +93,7 @@ function perLine(state: EditorView['state'], range: SelectionRange, apply: (from
   const last = state.doc.lineAt(range.to).number;
   for (let n = first; n <= last; n++) {
     const line = state.doc.line(n);
-    if (inCodeBlock(state, line.from) && first !== last) continue;
+    if (inCodeBlock(state, line.from)) continue;
     const prefix = LINE_PREFIX.exec(line.text)![0];
     let end = line.to;
     if (/#{1,6}\s+$/.test(prefix)) end -= /\s+#+\s*$/.exec(line.text.slice(prefix.length))?.[0].length ?? 0;
@@ -142,7 +142,18 @@ function toggleNode(view: EditorView, nodeName: 'Emphasis' | 'StrongEmphasis' | 
       const marks: { from: number; to: number }[] = [];
       for (let child = node.firstChild; child; child = child.nextSibling) if (child.name === markName) marks.push({ from: child.from, to: child.to });
       if (marks.length < 2) continue;
-      const set = state.changes(marks.map((m) => ({ from: m.from, to: m.to })));
+      const first = marks[0]!;
+      const last = marks[marks.length - 1]!;
+      // A selection covering only part of the content splits the node (`**w**or**d**`); a cursor or a full cover unwraps it.
+      // Nested markers (`***x***`) count as part of the markup, not as text that would lose its formatting.
+      const text = (a: number, b: number): boolean => /[^*_~]/.test(state.sliceDoc(a, b));
+      const keepLeft = from !== to && text(first.to, from);
+      const keepRight = from !== to && text(to, last.from);
+      const edits: ChangeSpec[] = [
+        keepLeft ? { from, insert: state.sliceDoc(last.from, last.to) } : { from: first.from, to: first.to },
+        keepRight ? { from: to, insert: state.sliceDoc(first.from, first.to) } : { from: last.from, to: last.to },
+      ];
+      const set = state.changes(edits);
       return { changes: set, range: EditorSelection.range(set.mapPos(from, 1), set.mapPos(to, -1)) };
     }
     if (from === to) {
@@ -221,6 +232,22 @@ function toggleCode(view: EditorView): boolean {
   }));
 }
 
+/** Backslash-escapes `[` and `]` that have no partner, since they would end or extend the link label early. */
+function escapeBrackets(text: string): string {
+  const open: number[] = [];
+  const escape = new Set<number>();
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '[') open.push(i);
+    else if (text[i] === ']') {
+      if (open.length > 0) open.pop();
+      else escape.add(i);
+    }
+  }
+  for (const i of open) escape.add(i);
+  return [...text].map((ch, i) => (escape.has(i) ? `\\${ch}` : ch)).join('');
+}
+
 const URL_LIKE = /^(?:https?:\/\/|mailto:)\S+$/i;
 
 /** The inline `[label](url)` link containing the selection (strictly inside it for a cursor), found from the syntax tree. */
@@ -257,7 +284,7 @@ function insertLink(view: EditorView): boolean {
       const dest = /[()<>]/.test(text) ? `<${text.replace(/[<>]/g, encodeURIComponent)}>` : text;
       return { changes: { from, to, insert: `[](${dest})` }, range: EditorSelection.cursor(from + 1) };
     }
-    const insert = `[${text}]()`;
+    const insert = `[${escapeBrackets(text)}]()`;
     // Cursor goes between the parentheses so the URL can be typed straight away.
     return { changes: { from, to, insert }, range: EditorSelection.cursor(from + insert.length - 1) };
   });
@@ -295,6 +322,13 @@ function lineFormats(): Record<string, LineFormat> {
 }
 
 const LINE_FORMATS = lineFormats();
+
+/** Length of the blockquote and list markers before a heading, so `> ## Title` is recognised as a heading. */
+function containerLength(text: string, heading: boolean): number {
+  if (!heading) return 0;
+  const lead = text.length - text.trimStart().length;
+  return /^(?:>\s?|(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)*/.exec(text.slice(lead))![0].length;
+}
 
 function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
   if (!editable(view)) return false;
@@ -335,7 +369,7 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
   const heads = targets.filter((line) => setext.has(line.number) || !covered.has(line.number));
   const allHave = heads.every((line) => {
     const info = setext.get(line.number);
-    return info ? info.level === level : format.has(line.text.slice(indentOf(line.text)));
+    return info ? info.level === level : format.has(line.text.slice(indentOf(line.text) + containerLength(line.text, level > 0)));
   });
 
   const changes: ChangeSpec[] = [];
@@ -346,7 +380,7 @@ function toggleLines(view: EditorView, id: keyof typeof LINE_FORMATS): boolean {
       if (!allHave) changes.push({ from: line.from + indentOf(line.text), insert: format.prefix(index) });
       return;
     }
-    const indent = indentOf(line.text);
+    const indent = indentOf(line.text) + containerLength(line.text, level > 0);
     const rest = line.text.slice(indent);
     const owned = format.owned.exec(rest)?.[0] ?? '';
     changes.push({ from: line.from + indent, to: line.from + indent + owned.length, insert: allHave ? '' : format.prefix(index) });
