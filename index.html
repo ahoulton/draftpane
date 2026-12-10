@@ -55,7 +55,15 @@
         <article id="preview" class="preview" hidden></article>
         <!-- CodeMirror gives the panel host its editor theme classes (which make it a relative
              flex box), so the absolute positioning lives on this wrapper instead. -->
-        <div class="find-dock"><div id="find-host"></div><div id="preview-find-host"></div></div>
+        <div id="find-dock" class="find-dock"><div id="find-host"></div><div id="preview-find-host"></div></div>
+        <!-- Shown only when a document takes longer than a second to load (src/loading.ts). -->
+        <div id="loading-overlay" class="loading-overlay" hidden>
+          <div class="loading-card" aria-hidden="true">
+            <span class="loading-spinner"></span>
+            <span>Loading document…</span>
+          </div>
+        </div>
+        <p id="loading-status" class="visually-hidden" role="status"></p>
       </main>
 
       <footer class="statusbar">
