@@ -560,19 +560,30 @@ function showRenameHint(message: string): void {
 
 // ── Deleting and clearing browser storage ────────────────────────────────────
 
-async function deleteDraft(): Promise<void> {
-  if (doc.kind !== 'draft') return;
-  const name = store.active.name;
+/**
+ * Deletes a browser draft after confirmation. Only when that draft is the open document
+ * does the editor move on (to the most recent remaining draft, or a fresh one if it was
+ * the last); deleting any other draft leaves the open document and its pending autosave alone.
+ */
+async function deleteDraft(id: string): Promise<void> {
+  const draft = store.list().find((d) => d.id === id);
+  if (!draft) return;
   const confirmed = await confirmDialog({
     title: 'Delete this draft?',
-    body: `“${name}” will be permanently removed from browser storage. Files on disk are never touched.`,
+    body: `“${draft.name}” will be permanently removed from browser storage. Files on disk are never touched.`,
     confirmLabel: 'Delete Draft',
     danger: true,
   });
-  if (!confirmed) return;
-  saveDraftSoon.cancel();
-  store.remove(doc.id);
-  showDraft(store.active.id);
+  // The open document may have changed while the dialog was up; decide from the state now.
+  if (!confirmed || !store.has(id)) return;
+  if (doc.kind === 'draft' && doc.id === id) {
+    saveDraftSoon.cancel();
+    store.remove(id);
+    showDraft(store.active.id);
+    return;
+  }
+  store.remove(id);
+  if (popover.matches(':popover-open')) refreshPopover();
 }
 
 async function clearBrowser(): Promise<void> {
@@ -954,9 +965,17 @@ function refreshPopover(): void {
   changeLocationButton.disabled = doc.kind === 'draft' && !isDraftDirty() && editor.text === '';
   byId('draft-list').replaceChildren(
     ...store.list().map((draft) =>
-      menuItem(draft.name, timeAgo(draft.updatedAt), doc.kind === 'draft' && doc.id === draft.id, () => {
-        void switchDraft(draft.id);
-      }),
+      menuItem(
+        draft.name,
+        timeAgo(draft.updatedAt),
+        doc.kind === 'draft' && doc.id === draft.id,
+        () => {
+          void switchDraft(draft.id);
+        },
+        () => {
+          void deleteDraft(draft.id);
+        },
+      ),
     ),
   );
   const drafts = store.list();
@@ -969,8 +988,20 @@ function refreshPopover(): void {
   void scanFolder();
 }
 
-/** A row in the draft or folder list; choosing it closes the menu. */
-function menuItem(label: string, detail: string, current: boolean, choose: () => void): HTMLLIElement {
+const DELETE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>';
+
+/**
+ * A row in the draft or folder list; choosing it closes the menu. With `remove`, the row
+ * also gets its own delete button beside (not inside) the row button, which closes the
+ * menu before running it.
+ */
+function menuItem(
+  label: string,
+  detail: string,
+  current: boolean,
+  choose: () => void,
+  remove?: () => void,
+): HTMLLIElement {
   const item = document.createElement('li');
   const button = document.createElement('button');
   button.type = 'button';
@@ -988,6 +1019,20 @@ function menuItem(label: string, detail: string, current: boolean, choose: () =>
     choose();
   });
   item.append(button);
+  if (remove) {
+    item.className = 'draft-row';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'draft-delete';
+    del.title = 'Delete draft';
+    del.setAttribute('aria-label', `Delete “${label}”`);
+    del.innerHTML = DELETE_ICON;
+    del.addEventListener('click', () => {
+      popover.hidePopover();
+      remove();
+    });
+    item.append(del);
+  }
   return item;
 }
 
@@ -1246,7 +1291,7 @@ function setupChrome(): void {
   });
   byId('delete-draft').addEventListener('click', () => {
     popover.hidePopover();
-    void deleteDraft();
+    if (doc.kind === 'draft') void deleteDraft(doc.id);
   });
 
   settingsPopover.addEventListener('toggle', (event: ToggleEvent) => {

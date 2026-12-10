@@ -78,6 +78,10 @@ export class DraftStore {
     return this.require(this.index.activeId);
   }
 
+  has(id: string): boolean {
+    return this.find(id) !== undefined;
+  }
+
   read(id: string): string {
     const stored = this.storage.getItem(contentKey(id));
     if (stored === null) return this.storage.getItem(legacyContentKey(id)) ?? '';

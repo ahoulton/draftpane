@@ -1207,6 +1207,58 @@ body {
   white-space: nowrap;
 }
 
+/* A draft row: the row button plus its own delete button, which stays visible (for touch
+   and keyboard users) but quiet until the row is hovered or the button is focused. */
+.draft-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.draft-row .draft-item {
+  flex: 1;
+}
+
+.draft-delete {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg-muted);
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.draft-row:hover .draft-delete,
+.draft-delete:focus-visible {
+  opacity: 1;
+}
+
+.draft-delete:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.draft-delete:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.draft-delete svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
 .dialog {
   margin: auto;
   padding: 24px;

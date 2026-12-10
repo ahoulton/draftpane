@@ -125,6 +125,19 @@ describe('DraftStore', () => {
     expect(store.active.id).toBe(b.id);
   });
 
+  it('keeps the active draft when a different draft is removed', () => {
+    const a = store.active;
+    store.write(a.id, 'stay');
+    const b = store.create();
+    store.activate(a.id);
+    store.remove(b.id);
+    expect(store.active.id).toBe(a.id);
+    expect(store.read(a.id)).toBe('stay');
+    expect(store.has(b.id)).toBe(false);
+    expect(store.has(a.id)).toBe(true);
+    expect(store.list().map((d) => d.id)).toEqual([a.id]);
+  });
+
   it('falls back to a fresh draft when the last draft is removed', () => {
     const only = store.active;
     store.remove(only.id);
