@@ -50,6 +50,7 @@ import { createInstallController } from './pwa';
 import { createToolbar } from './toolbar';
 import { findShortcut } from './find-panel';
 import { PreviewFind, previewPlaceholder } from './preview-find';
+import { LoadingIndicator } from './loading';
 import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
 
 interface DraftDoc {
@@ -126,6 +127,32 @@ const preview = byId('preview');
 /** Find in the rendered preview; shares the query with the editor's find. */
 const previewFind = new PreviewFind(preview, byId('preview-find-host'), editor.sharedFindMemory);
 const canvas = byId('canvas');
+const loadingOverlay = byId('loading-overlay');
+const loadingStatus = byId('loading-status');
+/** Everything that can change the open document; made inert while the loading overlay shows. */
+const loadingInert = [byId('editor'), preview, byId('find-dock'), byId('format-toolbar')];
+let refocusAfterLoading = false;
+/** Covers the text area while a document load runs past `LOADING_DELAY_MS`. */
+const loading = new LoadingIndicator({
+  show: () => {
+    const active = document.activeElement;
+    refocusAfterLoading = active !== null && loadingInert.some((region) => region.contains(active));
+    for (const region of loadingInert) region.inert = true;
+    canvas.setAttribute('aria-busy', 'true');
+    loadingOverlay.hidden = false;
+    loadingStatus.textContent = 'Loading document…';
+  },
+  hide: () => {
+    for (const region of loadingInert) region.inert = false;
+    canvas.removeAttribute('aria-busy');
+    loadingOverlay.hidden = true;
+    loadingStatus.textContent = '';
+    // Going inert dropped focus to the page; give it back unless the user has moved on.
+    const active = document.activeElement;
+    if (refocusAfterLoading && (active === null || active === document.body) && currentMode === 'write') editor.focus();
+    refocusAfterLoading = false;
+  },
+});
 
 const installController = createInstallController({
   storage: localStorage,
@@ -310,7 +337,17 @@ async function leaveCurrent(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Bumped by every document load and by every switch the user makes to a draft, so a
+ * slower, older load never replaces what the user chose after it.
+ */
 let openGeneration = 0;
+
+/** Abandons any document load in progress (and its loading overlay). */
+function supersedeLoads(): void {
+  openGeneration++;
+  loading.cancel();
+}
 
 async function openHandle(handle: FileSystemFileHandle, customName?: string): Promise<boolean> {
   if (!isMarkdownName(handle.name)) {
@@ -318,26 +355,43 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
     return false;
   }
   const generation = ++openGeneration;
-  let file: File;
+  const loaded = loading.begin();
   try {
-    file = await handle.getFile();
-  } catch (error) {
-    if (generation === openGeneration) notify(describeError(error));
-    return false;
+    let file: File;
+    try {
+      file = await handle.getFile();
+    } catch (error) {
+      if (generation === openGeneration) notify(describeError(error));
+      return false;
+    }
+    // Read before leaving the current document, so a failed read leaves it untouched.
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (error) {
+      if (generation === openGeneration) notify(`Could not read “${handle.name}”: ${describeError(error)}`);
+      return false;
+    }
+    if (generation !== openGeneration) return false;
+    if (!(await leaveCurrent()) || generation !== openGeneration) return false;
+    const name = customName ?? handle.name;
+    doc = { kind: 'file', handle, name, lastModified: file.lastModified, savedText: text };
+    editor.load(text);
+    // The text is in; remembering the file for next launch must not keep the editor blocked.
+    // afterLoad() sets the new mode and focuses the editor itself, so skip the overlay's
+    // refocus (it would use the old mode). This load is current: the check above passed and
+    // every newer load or supersede bumps openGeneration.
+    refocusAfterLoading = false;
+    loaded();
+    watch(handle);
+    await rememberFile({ handle, name });
+    saveReopenDismissed(localStorage, false);
+    if (generation !== openGeneration) return false;
+    afterLoad();
+    return true;
+  } finally {
+    loaded();
   }
-  if (generation !== openGeneration) return false;
-  if (!(await leaveCurrent()) || generation !== openGeneration) return false;
-  const text = await file.text();
-  if (generation !== openGeneration) return false;
-  const name = customName ?? handle.name;
-  doc = { kind: 'file', handle, name, lastModified: file.lastModified, savedText: text };
-  editor.load(text);
-  watch(handle);
-  await rememberFile({ handle, name });
-  saveReopenDismissed(localStorage, false);
-  if (generation !== openGeneration) return false;
-  afterLoad();
-  return true;
 }
 
 function showDraft(id: string): void {
@@ -348,12 +402,15 @@ function showDraft(id: string): void {
 }
 
 async function switchDraft(id: string): Promise<void> {
+  // Choosing a draft, even the one already shown, abandons a document still loading.
+  supersedeLoads();
   if (doc.kind === 'draft' && doc.id === id) return;
   if (!(await leaveCurrent())) return;
   showDraft(id);
 }
 
 async function newDraft(): Promise<void> {
+  supersedeLoads();
   if (!(await leaveCurrent())) return;
   store.create();
   showDraft(store.active.id);
@@ -364,13 +421,26 @@ async function importAsDraft(file: File): Promise<void> {
     notify(`“${file.name}” isn’t a Markdown or text file`);
     return;
   }
-  const text = await file.text();
-  if (!(await leaveCurrent())) return;
+  const generation = ++openGeneration;
+  const loaded = loading.begin();
   try {
-    store.create(file.name, text);
-    showDraft(store.active.id);
-  } catch (error) {
-    notify(describeError(error));
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (error) {
+      if (generation === openGeneration) notify(`Could not read “${file.name}”: ${describeError(error)}`);
+      return;
+    }
+    if (generation !== openGeneration) return;
+    if (!(await leaveCurrent()) || generation !== openGeneration) return;
+    try {
+      store.create(file.name, text);
+      showDraft(store.active.id);
+    } catch (error) {
+      notify(describeError(error));
+    }
+  } finally {
+    loaded();
   }
 }
 
@@ -429,6 +499,7 @@ async function exportFile(): Promise<void> {
 
 async function closeFile(): Promise<void> {
   if (doc.kind !== 'file') return;
+  supersedeLoads();
   if (!(await leaveCurrent())) return;
   showDraft(store.active.id);
 }
