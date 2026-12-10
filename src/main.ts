@@ -364,8 +364,7 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
       if (generation === openGeneration) notify(describeError(error));
       return false;
     }
-    if (generation !== openGeneration) return false;
-    if (!(await leaveCurrent()) || generation !== openGeneration) return false;
+    // Read before leaving the current document, so a failed read leaves it untouched.
     let text: string;
     try {
       text = await file.text();
@@ -374,10 +373,15 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
       return false;
     }
     if (generation !== openGeneration) return false;
+    if (!(await leaveCurrent()) || generation !== openGeneration) return false;
     const name = customName ?? handle.name;
     doc = { kind: 'file', handle, name, lastModified: file.lastModified, savedText: text };
     editor.load(text);
     // The text is in; remembering the file for next launch must not keep the editor blocked.
+    // afterLoad() sets the new mode and focuses the editor itself, so skip the overlay's
+    // refocus (it would use the old mode). This load is current: the check above passed and
+    // every newer load or supersede bumps openGeneration.
+    refocusAfterLoading = false;
     loaded();
     watch(handle);
     await rememberFile({ handle, name });

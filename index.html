@@ -63,7 +63,6 @@
             <span>Loading document…</span>
           </div>
         </div>
-        <p id="loading-status" class="visually-hidden" role="status"></p>
       </main>
 
       <footer class="statusbar">
@@ -205,6 +204,8 @@
     </dialog>
 
     <div id="drop-overlay" class="drop-overlay" hidden><span>Drop to open</span></div>
+    <!-- Outside #canvas: that region is aria-busy while loading, which can mute live regions in it. -->
+    <p id="loading-status" class="visually-hidden" role="status"></p>
     <div id="toast" class="toast" role="status" hidden></div>
     <div id="install-banner" class="install-banner" role="dialog" aria-label="Install DraftPane" hidden>
       <span>Install DraftPane as an app for quicker access.</span>
