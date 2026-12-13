@@ -1,6 +1,6 @@
 import { EditorSelection, type ChangeSpec, type SelectionRange, type TransactionSpec } from '@codemirror/state';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
-import type { EditorView, KeyBinding } from '@codemirror/view';
+import { EditorView, type KeyBinding } from '@codemirror/view';
 
 /**
  * Shared Markdown formatting commands. The keyboard shortcuts in `formatKeymap()` and any
@@ -484,21 +484,180 @@ export const FORMAT_COMMANDS: readonly FormatCommand[] = [
   { id: 'quote', label: 'Quote', keys: 'Mod-Shift-.', run: (view) => toggleLines(view, 'quote') },
 ];
 
+// ── Smart lists and link paste ────────────────────────────────────────────────
+//
+// Same rule as the commands above, but these fall through (return false) rather than no-op, so
+// Enter, Tab and paste keep their normal behaviour everywhere they do not apply.
+
+/** A list item line: indent, marker, spacing, optional task box, content. */
+const LIST_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|$)(\[[ xX]\][ \t]+|\[[ xX]\]$)?(.*)$/;
+
+interface ListLine {
+  indent: string;
+  marker: string;
+  spacing: string;
+  task: string;
+  content: string;
+}
+
+/** The line's list item parts when the parser agrees it starts a list item that holds plain text. */
+function listLine(state: State, line: { from: number; to: number; text: string }): ListLine | null {
+  const m = LIST_ITEM.exec(line.text);
+  if (!m) return null;
+  const [, indent = '', marker = '', spacing = '', task = '', content = ''] = m;
+  const item = ancestors(state, line.from + indent.length, 1).find((node) => node.name === 'ListItem');
+  if (item?.from !== line.from + indent.length) return null;
+  if (content.trim() !== '' && !lineSupported(state, line)) return null;
+  return { indent, marker, spacing, task, content };
+}
+
+function nextMarker(marker: string): string {
+  const ordered = /^(\d+)([.)])$/.exec(marker);
+  return ordered ? `${Number(ordered[1]) + 1}${ordered[2]}` : marker;
+}
+
+/**
+ * Enter at the end of a tight list item starts the next item (`n+1.` for numbered, an unticked
+ * box for tasks); Enter on an empty item removes its marker, leaving the list. Anything else
+ * (a loose list, the cursor mid-line, several cursors, code) is left to the default Enter.
+ */
+export function continueList(view: EditorView): boolean {
+  const { state } = view;
+  if (!editable(view) || state.selection.ranges.length !== 1) return false;
+  const range = state.selection.main;
+  const line = state.doc.lineAt(range.head);
+  if (!range.empty || range.head !== line.to) return false;
+  const item = listLine(state, line);
+  if (!item) return false;
+  if (item.content.trim() === '') {
+    view.dispatch({ changes: { from: line.from, to: line.to }, selection: { anchor: line.from }, scrollIntoView: true, userEvent: 'delete' });
+    return true;
+  }
+  const list = ancestors(state, line.from + item.indent.length, 1).find((node) => node.name === 'BulletList' || node.name === 'OrderedList');
+  // Loose lists (blank lines between items) separate items with a blank line; not handled here.
+  if (!list || /\n[ \t]*\n/.test(state.sliceDoc(list.from, list.to))) return false;
+  // The item's text must end here: a lazy continuation line below would move into the new item.
+  const text = ancestors(state, line.to, -1).find((node) => TEXT_BLOCK.test(node.name));
+  if (!text || text.to !== line.to) return false;
+  const insert = `\n${item.indent}${nextMarker(item.marker)}${item.spacing || ' '}${item.task ? '[ ] ' : ''}`;
+  view.dispatch({ changes: { from: range.head, insert }, selection: { anchor: range.head + insert.length }, scrollIntoView: true, userEvent: 'input' });
+  return true;
+}
+
+/** The selected lines, each once, in order. */
+function selectedLines(state: State): { from: number; to: number; text: string }[] {
+  const numbers = new Set<number>();
+  for (const range of state.selection.ranges) {
+    const last = state.doc.lineAt(range.to > range.from && state.doc.lineAt(range.to).from === range.to ? range.to - 1 : range.to).number;
+    for (let n = state.doc.lineAt(range.from).number; n <= last; n++) numbers.add(n);
+  }
+  return [...numbers].sort((a, b) => a - b).map((n) => state.doc.line(n));
+}
+
+/**
+ * The indent of the nearest earlier item in the same list with an indent below (`deeper` false)
+ * or equal to (`deeper` true) `indent`, with its marker width; null if there is none.
+ */
+function previousItem(state: State, lineNumber: number, indent: number, deeper: boolean): { indent: number; width: number } | null {
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const line = state.doc.line(n);
+    if (line.text.trim() === '') return null;
+    const m = LIST_ITEM.exec(line.text);
+    if (!m) continue;
+    const own = m[1]!.length;
+    if (deeper ? own <= indent : own < indent) return { indent: own, width: m[2]!.length + Math.max(1, m[3]!.length) };
+  }
+  return null;
+}
+
+/**
+ * Tab on list item lines nests them under the item above (indenting by that item's marker
+ * width, so the parser sees a child); Shift-Tab moves them back to their parent's level. Lines
+ * that are not all list items return false, so Tab still moves focus out of the editor.
+ */
+function shiftListItems(view: EditorView, direction: 1 | -1): boolean {
+  const { state } = view;
+  if (!editable(view)) return false;
+  const lines = selectedLines(state);
+  const items = lines.map((line) => listLine(state, line));
+  if (items.some((item) => item === null)) return false;
+  const changes: ChangeSpec[] = [];
+  lines.forEach((line, index) => {
+    const indent = items[index]!.indent.length;
+    const number = state.doc.lineAt(line.from).number;
+    if (direction === 1) {
+      const above = previousItem(state, number, indent, true);
+      const width = above && above.indent === indent ? above.width : items[index]!.marker.length + Math.max(1, items[index]!.spacing.length);
+      changes.push({ from: line.from, insert: ' '.repeat(width) });
+    } else if (indent > 0) {
+      const parent = previousItem(state, number, indent, false);
+      changes.push({ from: line.from, to: line.from + indent - (parent?.indent ?? 0) });
+    }
+  });
+  if (changes.length === 0) return false;
+  view.dispatch({ changes, scrollIntoView: true, userEvent: direction === 1 ? 'input.indent' : 'delete.dedent' });
+  return true;
+}
+
+export const indentListItem = (view: EditorView): boolean => shiftListItems(view, 1);
+export const outdentListItem = (view: EditorView): boolean => shiftListItems(view, -1);
+
+/** Key bindings for smart lists: Enter continues, Tab and Shift-Tab nest. Shift-Enter stays a plain newline. */
+export function smartListKeymap(): KeyBinding[] {
+  return [
+    { key: 'Enter', run: continueList },
+    { key: 'Tab', run: indentListItem, shift: outdentListItem },
+  ];
+}
+
+/**
+ * Pasting a URL over selected plain text links it (`[text](url)`), as Mod-k would with the URL
+ * typed in. Returns false, leaving the paste alone, for anything else.
+ */
+export function pasteLink(view: EditorView, pasted: string): boolean {
+  const { state } = view;
+  const url = pasted.trim();
+  const range = state.selection.main;
+  if (!editable(view) || state.selection.ranges.length !== 1 || range.empty || !URL_LIKE.test(url)) return false;
+  const target = inlineTarget(state, range);
+  if (!target || enclosingLink(state, range)) return false;
+  const text = state.sliceDoc(target.from, target.to);
+  if (URL_LIKE.test(text) || (/\\+$/.exec(text)?.[0].length ?? 0) % 2 === 1) return false;
+  const dest = /[()<>]/.test(url) ? `<${url.replace(/[<>]/g, encodeURIComponent)}>` : url;
+  const insert = `[${escapeBrackets(text)}](${dest})`;
+  view.dispatch({ changes: { from: target.from, to: target.to, insert }, selection: { anchor: target.from + insert.length }, scrollIntoView: true, userEvent: 'input.paste' });
+  return true;
+}
+
 /** Runs a formatting action on the view, e.g. from a toolbar button. Returns false if nothing ran. */
 export function runFormat(view: EditorView, id: FormatId): boolean {
   const command = FORMAT_COMMANDS.find((c) => c.id === id);
   return command ? command.run(view) : false;
 }
 
-/** CodeMirror key bindings for every formatting command. */
+/**
+ * CodeMirror key bindings for every formatting command. A shortcut that changes nothing (bold in
+ * a code block, say) still consumes the key, so it tells screen readers why instead.
+ */
 export function formatKeymap(): KeyBinding[] {
-  return FORMAT_COMMANDS.map((c) => ({ key: c.keys, run: c.run, preventDefault: true }));
+  return FORMAT_COMMANDS.map((c) => ({
+    key: c.keys,
+    run: (view: EditorView) => {
+      const before = view.state.doc;
+      if (!c.run(view)) return false;
+      if (view.state.doc === before) view.dispatch({ effects: EditorView.announce.of(`${c.label} isn’t available here`) });
+      return true;
+    },
+    preventDefault: true,
+  }));
 }
 
-/** Human-readable shortcut, e.g. `Ctrl+Shift+X` or `⌘⇧X`, for tooltips. */
+/** Human-readable shortcut, e.g. `Ctrl+Shift+X`, `⌘⇧X` or `Shift+Tab`, for tooltips. */
 export function shortcutLabel(keys: string, mac: boolean): string {
   const parts = keys.split(/-(?!$)/);
-  const key = parts.pop()!.toUpperCase();
+  const last = parts.pop()!;
+  // Letters show in capitals; named keys (Enter, Tab, F3) keep their names.
+  const key = last.length === 1 ? last.toUpperCase() : last;
   const mods = parts.map((p) => {
     if (p === 'Mod') return mac ? '⌘' : 'Ctrl';
     if (p === 'Shift') return mac ? '⇧' : 'Shift';
@@ -506,4 +665,40 @@ export function shortcutLabel(keys: string, mac: boolean): string {
     return p;
   });
   return mac ? [...mods, key].join('') : [...mods, key].join('+');
+}
+
+/** The `aria-keyshortcuts` value for a CodeMirror key spec, e.g. `Control+Shift+X` (`Meta` for `Mod` on macOS). */
+export function ariaShortcut(keys: string, mac: boolean): string {
+  const parts = keys.split(/-(?!$)/);
+  const last = parts.pop()!;
+  const key = last.length === 1 ? last.toUpperCase() : last;
+  const mods = parts.map((p) => (p === 'Mod' ? (mac ? 'Meta' : 'Control') : p));
+  return [...mods, key].join('+');
+}
+
+export interface FormatState {
+  /** Running the command would change the document here. */
+  available: boolean;
+  /** The format is already applied here, so running the command removes it. */
+  active: boolean;
+}
+
+/**
+ * What `id` would do at the current selection, found by running the command against a probe
+ * that only records the transaction, so it shares every guard with the real command.
+ * Unavailable means the command would be a no-op; active means it would only remove markup
+ * (or, for a link, unwrap it back to its label).
+ */
+export function formatState(state: State, id: FormatId): FormatState {
+  const command = FORMAT_COMMANDS.find((c) => c.id === id);
+  const captured: { spec?: TransactionSpec } = {};
+  const probe = { state, dispatch: (spec: TransactionSpec) => void (captured.spec = spec) } as unknown as EditorView;
+  if (!command?.run(probe) || !captured.spec?.changes) return { available: false, active: false };
+  const changes = state.changes(captured.spec.changes);
+  if (changes.empty) return { available: false, active: false };
+  let inserts = false;
+  changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+    if (inserted.length > 0) inserts = true;
+  });
+  return { available: true, active: !inserts || (id === 'link' && changes.newLength < changes.length) };
 }

@@ -1,10 +1,10 @@
 import { Compartment, EditorState, Prec, RangeSetBuilder, type Extension } from '@codemirror/state';
-import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap, placeholder } from '@codemirror/view';
+import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, dropCursor, keymap, placeholder, scrollPastEnd } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
-import { formatKeymap } from './format';
+import { formatKeymap, pasteLink, smartListKeymap } from './format';
 import { DEFAULT_FIND_OPTIONS } from './find';
 import { closeFind, findHasFocus, flushFind, findReplace, isFindOpen, openFind, restoreFind, stepFind, type FindMemory } from './find-panel';
 
@@ -23,22 +23,24 @@ const livePreview = HighlightStyle.define([
   { tag: t.strong, fontWeight: '700' },
   { tag: t.emphasis, fontStyle: 'italic' },
   { tag: t.strikethrough, textDecoration: 'line-through' },
-  { tag: t.link, color: 'var(--accent)' },
+  { tag: t.link, color: 'var(--accent-text)' },
   { tag: t.url, color: 'var(--fg-muted)', textDecoration: 'underline' },
   { tag: t.monospace, fontFamily: 'var(--font-mono)', fontSize: '0.88em' },
   { tag: t.quote, color: 'var(--fg-muted)', fontStyle: 'italic' },
   { tag: [t.processingInstruction, t.contentSeparator, t.labelName], color: 'var(--fg-muted)' },
-  { tag: t.atom, color: 'var(--accent)' },
+  { tag: t.atom, color: 'var(--accent-text)' },
 ]);
 
 const editorTheme = EditorView.theme({
   '&': { color: 'var(--fg)', backgroundColor: 'transparent' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--font-sans)' },
-  '.cm-content': { padding: '0', minHeight: '50vh', caretColor: 'var(--accent)' },
-  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
+  '.cm-content': { padding: '0', minHeight: '50vh', caretColor: 'var(--accent-text)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent-text)', borderLeftWidth: '2px' },
   '.cm-placeholder': { color: 'var(--fg-muted)' },
-  '.cm-md-math': { fontFamily: 'var(--font-mono)', fontSize: '0.9em', color: 'var(--accent)' },
+  '.cm-md-math': { fontFamily: 'var(--font-mono)', fontSize: '0.9em', color: 'var(--accent-text)' },
+  // Hanging indent (see `HangingIndent`); 6px is CodeMirror's own line padding.
+  '.cm-line.cm-hanging': { paddingLeft: 'calc(6px + var(--hang))', textIndent: 'calc(-1 * var(--hang))' },
 });
 
 const mathSyntaxMark = Decoration.mark({ class: 'cm-md-syntax' });
@@ -97,20 +99,103 @@ const mathLivePreview = ViewPlugin.fromClass(
 const styling = (raw: boolean): Extension => (raw ? [] : [syntaxHighlighting(livePreview), mathLivePreview]);
 // Read-only content is not contenteditable; a tabindex keeps it focusable so selection,
 // select-all and copy go through CodeMirror, which copies the full text rather than only
-// the lines currently rendered.
+// the lines currently rendered. Scrolling past the end, so the last line can be written at
+// eye level, is for writing only.
 const access = (readOnly: boolean): Extension =>
   readOnly
     ? [EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({ tabindex: '0' })]
+    : [scrollPastEnd()];
+
+/** Smart lists (a setting): Enter continues a list, Tab nests it, a URL pasted over text links it. */
+const smartEditing = (on: boolean): Extension =>
+  on
+    ? [
+        Prec.high(keymap.of(smartListKeymap())),
+        EditorView.domEventHandlers({
+          paste(event, view) {
+            const text = event.clipboardData?.getData('text/plain');
+            if (!text || !pasteLink(view, text)) return false;
+            event.preventDefault();
+            return true;
+          },
+        }),
+      ]
     : [];
+
+/** A list item's or quote's markers (with their indent), after which wrapped lines hang. */
+const HANGING_PREFIX = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/;
+
+/**
+ * Hanging indent: wrapped lines of a list item or quote line up under its text rather than
+ * under the marker. Marker widths are measured in the content font (cached per font), since
+ * `ch` units would only fit the monospace Raw view.
+ */
+class HangingIndent {
+  decorations: DecorationSet;
+  private font = '';
+  private readonly widths = new Map<string, number>();
+  private context: CanvasRenderingContext2D | null | undefined;
+
+  constructor(view: EditorView) {
+    this.decorations = this.build(view);
+  }
+
+  update(update: ViewUpdate): void {
+    if (update.docChanged || update.viewportChanged || update.geometryChanged) this.decorations = this.build(update.view);
+  }
+
+  private width(prefix: string): number {
+    let width = this.widths.get(prefix);
+    if (width === undefined) {
+      if (this.context === undefined) this.context = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+      const text = prefix.replace(/\t/g, '    ');
+      if (this.context) {
+        this.context.font = this.font;
+        width = this.context.measureText(text).width;
+      } else {
+        width = text.length * 8;
+      }
+      this.widths.set(prefix, width);
+    }
+    return width;
+  }
+
+  private build(view: EditorView): DecorationSet {
+    const font = getComputedStyle(view.contentDOM).font;
+    if (font !== this.font) {
+      this.font = font;
+      this.widths.clear();
+    }
+    const builder = new RangeSetBuilder<Decoration>();
+    for (const { from, to } of view.visibleRanges) {
+      for (let pos = from; pos <= to; ) {
+        const line = view.state.doc.lineAt(pos);
+        const prefix = HANGING_PREFIX.exec(line.text)?.[0] ?? '';
+        if (prefix.trim() !== '' && prefix.length < line.length) {
+          const width = Math.round(this.width(prefix));
+          builder.add(line.from, line.from, Decoration.line({ class: 'cm-hanging', attributes: { style: `--hang: ${width}px` } }));
+        }
+        pos = line.to + 1;
+      }
+    }
+    return builder.finish();
+  }
+}
+
+const hangingIndent = ViewPlugin.fromClass(HangingIndent, { decorations: (plugin) => plugin.decorations });
 
 /** One CodeMirror view serving Write (hybrid), Write + Raw and Read + Raw. */
 export class MarkdownEditor {
   readonly view: EditorView;
   private readonly stylingSlot = new Compartment();
   private readonly accessSlot = new Compartment();
+  private readonly smartSlot = new Compartment();
   private presentation: Presentation = { raw: false, readOnly: false };
+  private smartLists = true;
   /** The find query and replace-row state carry over when another document is loaded. */
   private readonly findMemory: FindMemory = { options: DEFAULT_FIND_OPTIONS, replaceOpen: false };
+  /** Called with every view update (selection changes too), e.g. to keep the toolbar state in sync. */
+  onUpdate: ((update: ViewUpdate) => void) | null = null;
 
   /** `findHost`, if given, is where the find panel floats (see `findReplace`). */
   constructor(
@@ -154,6 +239,46 @@ export class MarkdownEditor {
         this.stylingSlot.reconfigure(styling(presentation.raw)),
         this.accessSlot.reconfigure(access(presentation.readOnly)),
       ],
+    });
+  }
+
+  /** Turns smart lists (list continuation, Tab nesting, link paste) on or off. */
+  setSmartLists(on: boolean): void {
+    if (on === this.smartLists) return;
+    this.smartLists = on;
+    this.view.dispatch({ effects: this.smartSlot.reconfigure(smartEditing(on)) });
+  }
+
+  /** The source line (0-based, fractional) at the top of the visible text, or null while the editor is hidden. */
+  topLine(): number | null {
+    const { view } = this;
+    const box = view.scrollDOM.getBoundingClientRect();
+    if (box.height === 0) return null;
+    if (view.scrollDOM.scrollTop <= 0) return 0;
+    const height = box.top - view.documentTop;
+    const block = view.lineBlockAtHeight(height);
+    const line = view.state.doc.lineAt(block.from).number - 1;
+    return line + Math.min(1, Math.max(0, (height - block.top) / Math.max(1, block.height)));
+  }
+
+  /** The cursor's source line (0-based). */
+  get cursorLine(): number {
+    return this.view.state.doc.lineAt(this.view.state.selection.main.head).number - 1;
+  }
+
+  /**
+   * Scrolls source line `line` (0-based, fractional) to the top of the editor. `cursorLine`,
+   * if given, also moves the cursor to the start of that line.
+   */
+  revealLine(line: number, cursorLine: number | null = null): void {
+    const { doc } = this.view.state;
+    const lineAt = (n: number) => doc.line(Math.min(doc.lines, Math.max(1, Math.floor(n) + 1)));
+    const target = lineAt(line);
+    // Within a long (wrapped) source line, aim proportionally into it.
+    const pos = line <= 0 ? 0 : target.from + Math.round((line - Math.floor(line)) * target.length);
+    this.view.dispatch({
+      selection: cursorLine === null ? undefined : { anchor: lineAt(cursorLine).from },
+      effects: EditorView.scrollIntoView(pos, { y: 'start' }),
     });
   }
 
@@ -205,6 +330,9 @@ export class MarkdownEditor {
         markdown({ base: markdownLanguage, addKeymap: false }),
         findReplace(this.findMemory, this.findHost),
         EditorView.lineWrapping,
+        hangingIndent,
+        dropCursor(),
+        this.smartSlot.of(smartEditing(this.smartLists)),
         editorTheme,
         placeholder('Start writing…'),
         EditorView.contentAttributes.of({ 'aria-label': 'Markdown document', spellcheck: 'true' }),
@@ -212,6 +340,7 @@ export class MarkdownEditor {
         this.accessSlot.of(access(this.presentation.readOnly)),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) this.onChange();
+          this.onUpdate?.(update);
         }),
       ],
     });

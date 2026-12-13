@@ -107,6 +107,23 @@ describe('find panel', () => {
     expect(count()).toBe('1 of 1');
   });
 
+  it('toggles case, whole word and regex with Alt+C, Alt+W and Alt+R, and names them in the tooltips', () => {
+    const { view, q, inputs, type, key, count } = setup('Foo foo food');
+    openFind(view);
+    type(inputs()[0]!, 'foo');
+    expect(count()).toBe('1 of 3');
+    key(inputs()[0]!, { key: 'ç', code: 'KeyC', altKey: true });
+    expect(q('.find-option[aria-label="Match case"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(count()).toBe('1 of 2');
+    key(inputs()[0]!, { key: 'w', code: 'KeyW', altKey: true });
+    expect(count()).toBe('1 of 1');
+    key(inputs()[0]!, { key: 'r', code: 'KeyR', altKey: true });
+    expect(q('.find-option[aria-label="Use regular expression"]')?.getAttribute('aria-pressed')).toBe('true');
+    key(inputs()[0]!, { key: 'c', code: 'KeyC', altKey: true, shiftKey: true });
+    expect(q('.find-option[aria-label="Match case"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(q<HTMLButtonElement>('.find-option[aria-label="Match whole word"]')?.title).toMatch(/\((?:Alt\+|⌥)W\)$/);
+  });
+
   it('closes with Escape and returns focus to the editor, keeping the selection', () => {
     const { view, inputs, type, key, q, selection } = setup('foo foo');
     openFind(view);
@@ -321,6 +338,7 @@ describe('floating panel', () => {
     views.push(view);
     const rect = (r: ReturnType<typeof box>) => () => ({ ...r, x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, toJSON: () => r }) as DOMRect;
     view.scrollDOM.getBoundingClientRect = rect(box(200, 100, 900, 700));
+    view.contentDOM.getBoundingClientRect = rect(box(200, 100, 900, 700));
     openFind(view);
     const panel = host.querySelector<HTMLElement>('.find-panel')!;
     expect(panel).not.toBeNull();
@@ -334,6 +352,34 @@ describe('floating panel', () => {
     closeFind(view);
     expect(view.dom.style.getPropertyValue('--find-overlap')).toBe('');
     expect(host.querySelector('.find-panel')).toBeNull();
+  });
+
+  it('measures against the centred text column, not the full-width scroller', () => {
+    const host = document.createElement('div');
+    const parent = document.createElement('div');
+    document.body.append(parent, host);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({ doc: 'foo', extensions: [findReplace({ options: DEFAULT_FIND_OPTIONS, replaceOpen: false }, host)] }),
+    });
+    views.push(view);
+    const rect = (left: number, top: number, right: number, bottom: number) => (): DOMRect =>
+      ({ left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top, toJSON: () => ({}) }) as DOMRect;
+    view.scrollDOM.getBoundingClientRect = rect(0, 100, 1600, 700);
+    view.contentDOM.getBoundingClientRect = rect(0, 100, 1600, 700);
+    view.contentDOM.style.paddingLeft = '440px';
+    view.contentDOM.style.paddingRight = '440px';
+    openFind(view);
+    const panel = host.querySelector<HTMLElement>('.find-panel')!;
+    panel.getBoundingClientRect = rect(1200, 90, 1590, 140);
+    // Resizing requests a measure; `view.measure()` runs it now instead of on the next frame.
+    window.dispatchEvent(new Event('resize'));
+    view.measure();
+    expect(view.dom.style.getPropertyValue('--find-overlap')).toBe('');
+    view.contentDOM.style.paddingRight = '300px';
+    window.dispatchEvent(new Event('resize'));
+    view.measure();
+    expect(view.dom.style.getPropertyValue('--find-overlap')).toBe(`${40 + PANEL_GAP}px`);
   });
 });
 

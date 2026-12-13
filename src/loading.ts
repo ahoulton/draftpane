@@ -2,7 +2,10 @@
 export const LOADING_DELAY_MS = 1000;
 
 export interface LoadingHooks {
-  show(): void;
+  /** The overlay appears for a load of `name` (undefined when the load has no name). */
+  show(name: string | undefined): void;
+  /** A newer load took over while the overlay shows; it stays up for `name`. */
+  relabel(name: string | undefined): void;
   hide(): void;
 }
 
@@ -29,20 +32,22 @@ export class LoadingIndicator {
   }
 
   /**
-   * Starts tracking a load and returns its `done` callback, which is safe to call more
-   * than once and does nothing once a newer load (or `cancel`) has taken over. When the
+   * Starts tracking a load of `name` and returns its `done` callback, which is safe to call
+   * more than once and does nothing once a newer load (or `cancel`) has taken over. When the
    * overlay is already up, it stays up for the new load instead of flickering.
    */
-  begin(): () => void {
+  begin(name?: string): () => void {
     this.#clearTimer();
     const token = {};
     this.#current = token;
-    if (!this.#visible) {
+    if (this.#visible) {
+      this.#hooks.relabel(name);
+    } else {
       this.#timer = setTimeout(() => {
         this.#timer = undefined;
         if (this.#current !== token || this.#visible) return;
         this.#visible = true;
-        this.#hooks.show();
+        this.#hooks.show(name);
       }, this.#delay);
     }
     return () => {

@@ -13,7 +13,7 @@ import {
 } from '@codemirror/view';
 import type { SearchQuery } from '@codemirror/search';
 import { debounce } from './debounce';
-import { createFindPanelDom, panelOverlap, primaryModifier, renderCount, renderOptions, setInactive, type FindPanelDom } from './find-ui';
+import { createFindPanelDom, optionShortcut, panelOverlap, primaryModifier, renderCount, renderOptions, setInactive, textColumn, type FindPanelDom } from './find-ui';
 
 export { PANEL_GAP, panelOverlap } from './find-ui';
 import {
@@ -396,7 +396,7 @@ export class FindPanel implements Panel {
   private measure(): void {
     this.view.requestMeasure({
       key: this,
-      read: () => panelOverlap(this.dom.getBoundingClientRect(), this.view.scrollDOM.getBoundingClientRect()),
+      read: () => panelOverlap(this.dom.getBoundingClientRect(), textColumn(this.view.scrollDOM, this.view.contentDOM)),
       write: (overlap) => this.setOverlap(overlap),
     });
   }
@@ -422,6 +422,13 @@ export class FindPanel implements Panel {
 
   private onKeyDown(event: KeyboardEvent): void {
     if (event.isComposing) return;
+    const option = optionShortcut(event);
+    if (option) {
+      event.preventDefault();
+      this.flush();
+      this.patch({ [option]: !this.options[option] });
+      return;
+    }
     if (event.key === 'Enter' || event.key === 'Escape') this.flush();
     if (event.key === 'Escape') {
       event.preventDefault();

@@ -276,6 +276,41 @@ describe('PreviewFind', () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it('toggles case, whole word and regex with Alt+C, Alt+W and Alt+R, by physical key', () => {
+    const { find, host, memory, type, count, key } = setup('<p>Foo foo food</p>');
+    find.open();
+    type('foo');
+    expect(count()).toBe('1 of 3');
+    key({ key: 'ç', code: 'KeyC', altKey: true });
+    expect(memory.options.caseSensitive).toBe(true);
+    expect(count()).toBe('1 of 2');
+    key({ key: '∑', code: 'KeyW', altKey: true });
+    expect(memory.options.wholeWord).toBe(true);
+    expect(count()).toBe('1 of 1');
+    key({ key: 'r', code: 'KeyR', altKey: true });
+    expect(memory.options.regexp).toBe(true);
+    expect(host.querySelector('.find-option[aria-keyshortcuts="Alt+R"]')?.getAttribute('aria-pressed')).toBe('true');
+    // Other modifiers leave the options alone.
+    key({ key: 'c', code: 'KeyC', altKey: true, ctrlKey: true });
+    expect(memory.options.caseSensitive).toBe(true);
+  });
+
+  it('closes with Escape pressed while reading the preview', () => {
+    const { find, preview } = setup('<p>foo</p>');
+    preview.tabIndex = -1;
+    find.open();
+    preview.focus();
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    preview.dispatchEvent(event);
+    expect(find.isOpen).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(preview);
+    // With find closed, Escape in the preview is left alone.
+    const again = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    preview.dispatchEvent(again);
+    expect(again.defaultPrevented).toBe(false);
+  });
+
   it('re-indexes after the preview re-renders', async () => {
     vi.useFakeTimers();
     const { find, preview, type, count } = setup('<p>foo</p>');

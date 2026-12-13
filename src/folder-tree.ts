@@ -71,3 +71,22 @@ export function folderRows<T extends { path: string }>(
   }
   return rows;
 }
+
+/** Case-insensitive substring match; a blank query matches everything. */
+export function matchesQuery(text: string, query: string): boolean {
+  const needle = query.trim().toLocaleLowerCase();
+  return needle === '' || text.toLocaleLowerCase().includes(needle);
+}
+
+/**
+ * The files whose path matches `query` (so a folder name matches everything inside it), plus
+ * the folders to expand so every match shows: all of their ancestors.
+ */
+export function filterFolder<T extends { path: string }>(
+  files: readonly T[],
+  query: string,
+): { files: T[]; expanded: Set<string> } {
+  const matches = files.filter((entry) => matchesQuery(entry.path, query));
+  const expanded = new Set(matches.flatMap((entry) => ancestorFolders(entry.path)));
+  return { files: matches, expanded };
+}

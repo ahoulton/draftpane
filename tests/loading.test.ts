@@ -3,9 +3,10 @@ import { LOADING_DELAY_MS, LoadingIndicator } from '../src/loading';
 
 function setup() {
   const show = vi.fn();
+  const relabel = vi.fn();
   const hide = vi.fn();
-  const loading = new LoadingIndicator({ show, hide });
-  return { loading, show, hide };
+  const loading = new LoadingIndicator({ show, relabel, hide });
+  return { loading, show, relabel, hide };
 }
 
 describe('LoadingIndicator', () => {
@@ -84,10 +85,12 @@ describe('LoadingIndicator', () => {
   });
 
   it('keeps the overlay up without flicker when a new load starts while it shows', () => {
-    const { loading, show, hide } = setup();
-    const first = loading.begin();
+    const { loading, show, relabel, hide } = setup();
+    const first = loading.begin('a.md');
     vi.advanceTimersByTime(LOADING_DELAY_MS);
-    const second = loading.begin();
+    expect(show).toHaveBeenCalledWith('a.md');
+    const second = loading.begin('b.md');
+    expect(relabel).toHaveBeenCalledWith('b.md');
     first();
     vi.advanceTimersByTime(LOADING_DELAY_MS * 2);
     expect(show).toHaveBeenCalledTimes(1);
@@ -95,6 +98,17 @@ describe('LoadingIndicator', () => {
     expect(loading.visible).toBe(true);
     second();
     expect(hide).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the load that is still current when the overlay appears', () => {
+    const { loading, show, relabel } = setup();
+    loading.begin('slow.md');
+    vi.advanceTimersByTime(LOADING_DELAY_MS / 2);
+    loading.begin('newer.md');
+    vi.advanceTimersByTime(LOADING_DELAY_MS);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledWith('newer.md');
+    expect(relabel).not.toHaveBeenCalled();
   });
 
   it('cancel hides the overlay and disarms pending and stale loads', () => {

@@ -4,6 +4,8 @@ export interface DraftMeta {
   readonly id: string;
   name: string;
   updatedAt: number;
+  /** The name was chosen by the user (renamed or imported); headings never replace it. */
+  userNamed: boolean;
 }
 
 interface DraftIndex {
@@ -23,6 +25,8 @@ export interface Settings {
   defaultView: View;
   /** Reopen the last disk file on launch, prompting when permission lapsed. */
   reopenLastFile: boolean;
+  /** Enter continues lists, Tab nests list items, a URL pasted over text makes a link. */
+  smartLists: boolean;
 }
 
 /** Every DraftPane key starts with this; `index.html` reads the settings key before first paint. */
@@ -31,6 +35,7 @@ const INDEX_KEY = `${STORAGE_PREFIX}drafts`;
 const SETTINGS_KEY = `${STORAGE_PREFIX}settings`;
 const APP_INSTALL_KEY = `${STORAGE_PREFIX}app_install`;
 const REOPEN_DISMISSED_KEY = `${STORAGE_PREFIX}reopen_dismissed`;
+const OFFLINE_READY_KEY = `${STORAGE_PREFIX}offline_ready`;
 /** Encoded draft body (see `draft-codec.ts`). */
 const contentKey = (id: string) => `${STORAGE_PREFIX}body:${id}`;
 /** Plain-text draft body written before v0.4.3; migrated to `contentKey` on load. */
@@ -38,13 +43,45 @@ const legacyContentKey = (id: string) => `${STORAGE_PREFIX}draft:${id}`;
 
 export const DEFAULT_DRAFT_NAME = 'untitled.md';
 
-export function nextUntitledName(taken: Iterable<string>): string {
+/** Names `newDraft` gives out: `untitled.md`, `untitled-2.md`, … */
+export function isUntitledName(name: string): boolean {
+  return /^untitled(-\d+)?\.md$/.test(name);
+}
+
+/** `name`, or the first free `stem-N.ext` (N ≥ 2) when `name` is taken. */
+export function uniqueName(name: string, taken: Iterable<string>): string {
   const names = new Set(taken);
-  if (!names.has(DEFAULT_DRAFT_NAME)) return DEFAULT_DRAFT_NAME;
+  if (!names.has(name)) return name;
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : '';
   for (let n = 2; ; n++) {
-    const candidate = `untitled-${n}.md`;
+    const candidate = `${stem}-${n}${extension}`;
     if (!names.has(candidate)) return candidate;
   }
+}
+
+export function nextUntitledName(taken: Iterable<string>): string {
+  return uniqueName(DEFAULT_DRAFT_NAME, taken);
+}
+
+const MAX_HEADING_NAME = 60;
+
+/**
+ * A draft name from the document's opening `# Heading` (any level), slugified: `# My Notes!`
+ * → `my-notes.md`. Null when the first non-blank line is not a heading or has no letters or digits.
+ */
+export function headingName(text: string): string | null {
+  const heading = /^(?:[ \t]*\r?\n)*[ \t]{0,3}#{1,6}[ \t]+([^\r\n]*)/.exec(text)?.[1];
+  if (heading === undefined) return null;
+  const slug = heading
+    .replace(/[ \t]+#+[ \t]*$/, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+/, '')
+    .slice(0, MAX_HEADING_NAME)
+    .replace(/-+$/, '');
+  return slug === '' ? null : `${slug}.md`;
 }
 
 /**
@@ -101,14 +138,37 @@ export class DraftStore {
     this.persist();
   }
 
-  /** Creates a draft and makes it active. Throws if the browser quota is exceeded. */
-  create(name = nextUntitledName(this.index.drafts.map((d) => d.name)), text = ''): DraftMeta {
-    const draft: DraftMeta = { id: crypto.randomUUID(), name, updatedAt: Date.now() };
+  get(id: string): DraftMeta | undefined {
+    return this.find(id);
+  }
+
+  /**
+   * Creates a draft and makes it active. A given `name` counts as chosen by the user; without
+   * one the draft gets the next free untitled name. Throws if the browser quota is exceeded.
+   */
+  create(name?: string, text = ''): DraftMeta {
+    const draft: DraftMeta = {
+      id: crypto.randomUUID(),
+      name: name ?? nextUntitledName(this.index.drafts.map((d) => d.name)),
+      updatedAt: Date.now(),
+      userNamed: name !== undefined,
+    };
     this.storage.setItem(contentKey(draft.id), encodeDraft(text));
     this.index.drafts.push(draft);
     this.index.activeId = draft.id;
     this.persist();
     return draft;
+  }
+
+  /**
+   * Puts a removed draft back under its old id, name and recency (undo for `remove`). Does not
+   * change the active draft. Throws if the browser quota is exceeded.
+   */
+  restore(meta: DraftMeta, text: string): void {
+    if (this.find(meta.id)) return;
+    this.putBody(meta.id, encodeDraft(text));
+    this.index.drafts.push({ ...meta });
+    this.persist();
   }
 
   activate(id: string): void {
@@ -118,8 +178,26 @@ export class DraftStore {
   }
 
   rename(id: string, name: string): void {
-    this.require(id).name = name;
+    const draft = this.require(id);
+    draft.name = name;
+    draft.userNamed = true;
     this.persist();
+  }
+
+  /**
+   * Names a draft the user never named after its opening heading (`headingName`), kept unique
+   * among the other drafts. Returns whether the name changed.
+   */
+  autoName(id: string, text: string): boolean {
+    const draft = this.require(id);
+    if (draft.userNamed) return false;
+    const base = headingName(text);
+    if (base === null) return false;
+    const name = uniqueName(base, this.index.drafts.filter((d) => d.id !== id).map((d) => d.name));
+    if (name === draft.name) return false;
+    draft.name = name;
+    this.persist();
+    return true;
   }
 
   /** Removes a draft; if it was active, the most recent remaining (or a fresh) draft becomes active. */
@@ -187,7 +265,13 @@ export class DraftStore {
       if (!Array.isArray(parsed.drafts)) return null;
       const drafts = parsed.drafts
         .filter((d): d is DraftMeta => typeof d?.id === 'string' && typeof d.name === 'string')
-        .map((d) => ({ id: d.id, name: d.name, updatedAt: Number(d.updatedAt) || 0 }));
+        // Indexes from before `userNamed` existed: only the default untitled names were never chosen.
+        .map((d) => ({
+          id: d.id,
+          name: d.name,
+          updatedAt: Number(d.updatedAt) || 0,
+          userNamed: typeof d.userNamed === 'boolean' ? d.userNamed : !isUntitledName(d.name),
+        }));
       return { activeId: typeof parsed.activeId === 'string' ? parsed.activeId : '', drafts };
     } catch {
       return null;
@@ -200,6 +284,7 @@ const DEFAULT_SETTINGS: Settings = {
   defaultMode: 'auto',
   defaultView: 'formatted',
   reopenLastFile: true,
+  smartLists: true,
 };
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -223,6 +308,7 @@ export function loadSettings(storage: Storage): Settings {
     ),
     reopenLastFile:
       typeof stored.reopenLastFile === 'boolean' ? stored.reopenLastFile : DEFAULT_SETTINGS.reopenLastFile,
+    smartLists: typeof stored.smartLists === 'boolean' ? stored.smartLists : DEFAULT_SETTINGS.smartLists,
   };
 }
 
@@ -251,6 +337,19 @@ export function saveAppInstallState(storage: Storage, state: AppInstallState): v
     storage.setItem(APP_INSTALL_KEY, state);
   } catch {
     // App install state is a convenience; a full quota must not break the editor.
+  }
+}
+
+/** Whether the one-time "Ready to work offline" notice was already shown. */
+export function loadOfflineReadyShown(storage: Storage): boolean {
+  return storage.getItem(OFFLINE_READY_KEY) === '1';
+}
+
+export function saveOfflineReadyShown(storage: Storage): void {
+  try {
+    storage.setItem(OFFLINE_READY_KEY, '1');
+  } catch {
+    // The notice is a convenience; a full quota must not break the editor.
   }
 }
 

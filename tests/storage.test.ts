@@ -6,12 +6,15 @@ import {
   loadAppInstallState,
   loadReopenDismissed,
   loadSettings,
+  headingName,
+  isUntitledName,
   nextUntitledName,
   resolveModeForContent,
   saveAppInstallState,
   saveReopenDismissed,
   saveSettings,
   storageBytes,
+  uniqueName,
 } from '../src/storage';
 
 function freshStorage(): Storage {
@@ -245,6 +248,78 @@ describe('DraftStore', () => {
     expect(tight.getItem('draftpane:draft:old')).toBe(text);
     expect(store.read('old')).toBe(text);
   });
+
+  it('restores a removed draft under its id, name, text and recency without activating it', () => {
+    vi.useFakeTimers();
+    try {
+      const older = store.active;
+      store.rename(older.id, 'older.md');
+      store.write(older.id, 'older text');
+      vi.setSystemTime(Date.now() + 1000);
+      const newer = store.create('newer.md', 'newer text');
+      vi.setSystemTime(Date.now() + 1000);
+      store.write(newer.id, 'newer text');
+      const removed = { ...older };
+      store.remove(older.id);
+      store.restore(removed, 'older text');
+      const reloaded = new DraftStore(storage);
+      expect(reloaded.get(older.id)).toEqual(removed);
+      expect(reloaded.read(older.id)).toBe('older text');
+      expect(reloaded.list().map((d) => d.id)).toEqual([newer.id, older.id]);
+      expect(reloaded.active.id).toBe(newer.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores restoring a draft that still exists', () => {
+    const draft = store.active;
+    store.write(draft.id, 'current');
+    store.restore({ ...draft }, 'stale');
+    expect(store.read(draft.id)).toBe('current');
+    expect(store.list()).toHaveLength(1);
+  });
+
+  it('marks drafts named by the user, but not untitled ones', () => {
+    expect(store.active.userNamed).toBe(false);
+    expect(store.create().userNamed).toBe(false);
+    expect(store.create('import.md', 'text').userNamed).toBe(true);
+    const renamed = store.create();
+    store.rename(renamed.id, 'chosen.md');
+    expect(new DraftStore(storage).get(renamed.id)?.userNamed).toBe(true);
+  });
+
+  it('treats indexes from before userNamed as named unless the name is untitled', () => {
+    const legacy = freshStorage();
+    legacy.setItem(
+      'draftpane:drafts',
+      JSON.stringify({
+        activeId: 'a',
+        drafts: [
+          { id: 'a', name: 'untitled-3.md', updatedAt: 1 },
+          { id: 'b', name: 'chapter.md', updatedAt: 2 },
+          { id: 'c', name: 'untitled.md', updatedAt: 3, userNamed: true },
+        ],
+      }),
+    );
+    const migrated = new DraftStore(legacy);
+    expect(migrated.get('a')?.userNamed).toBe(false);
+    expect(migrated.get('b')?.userNamed).toBe(true);
+    expect(migrated.get('c')?.userNamed).toBe(true);
+  });
+
+  it('names an untitled draft after its heading, uniquely, but never a user-named one', () => {
+    store.create('my-notes.md');
+    const draft = store.create();
+    expect(store.autoName(draft.id, '# My Notes\n\nbody')).toBe(true);
+    expect(store.get(draft.id)?.name).toBe('my-notes-2.md');
+    expect(store.autoName(draft.id, '# My Notes\n\nmore')).toBe(false);
+    expect(store.autoName(draft.id, 'no heading')).toBe(false);
+    expect(store.get(draft.id)?.name).toBe('my-notes-2.md');
+    store.rename(draft.id, 'kept.md');
+    expect(store.autoName(draft.id, '# Something Else')).toBe(false);
+    expect(store.get(draft.id)?.name).toBe('kept.md');
+  });
 });
 
 describe('nextUntitledName', () => {
@@ -257,15 +332,54 @@ describe('nextUntitledName', () => {
   });
 });
 
+describe('draft naming helpers', () => {
+  it('recognises the untitled names newDraft hands out', () => {
+    expect(isUntitledName('untitled.md')).toBe(true);
+    expect(isUntitledName('untitled-12.md')).toBe(true);
+    expect(isUntitledName('untitled notes.md')).toBe(false);
+    expect(isUntitledName('Untitled.md')).toBe(false);
+  });
+
+  it('numbers a taken name before its extension', () => {
+    expect(uniqueName('notes.md', [])).toBe('notes.md');
+    expect(uniqueName('notes.md', ['notes.md', 'notes-2.md'])).toBe('notes-3.md');
+    expect(uniqueName('README', ['README'])).toBe('README-2');
+    expect(uniqueName('.env', ['.env'])).toBe('.env-2');
+  });
+
+  it('slugifies the opening heading', () => {
+    expect(headingName('# My Notes!')).toBe('my-notes.md');
+    expect(headingName('\n\n## Café & Crème ##\ntext')).toBe('café-crème.md');
+    expect(headingName('   # Indented')).toBe('indented.md');
+    expect(headingName('# 2026: Plans')).toBe('2026-plans.md');
+  });
+
+  it('finds no name without an opening heading', () => {
+    expect(headingName('')).toBeNull();
+    expect(headingName('Intro\n# Later heading')).toBeNull();
+    expect(headingName('#hashtag')).toBeNull();
+    expect(headingName('    # code block')).toBeNull();
+    expect(headingName('# !!!')).toBeNull();
+  });
+
+  it('keeps long heading names short', () => {
+    const name = headingName(`# ${'word '.repeat(40)}`);
+    expect(name).not.toBeNull();
+    expect(name!.length).toBeLessThanOrEqual(63);
+    expect(name).toMatch(/^word(-word)*\.md$/);
+  });
+});
+
 describe('settings', () => {
   it('round-trips through storage', () => {
     const storage = freshStorage();
-    saveSettings(storage, { theme: 'dark', defaultMode: 'read', defaultView: 'raw', reopenLastFile: false });
+    saveSettings(storage, { theme: 'dark', defaultMode: 'read', defaultView: 'raw', reopenLastFile: false, smartLists: false });
     expect(loadSettings(storage)).toEqual({
       theme: 'dark',
       defaultMode: 'read',
       defaultView: 'raw',
       reopenLastFile: false,
+      smartLists: false,
     });
   });
 
@@ -274,6 +388,15 @@ describe('settings', () => {
     expect(loadSettings(storage).reopenLastFile).toBe(true);
     storage.setItem('draftpane:settings', JSON.stringify({ reopenLastFile: 'yes' }));
     expect(loadSettings(storage).reopenLastFile).toBe(true);
+  });
+
+  it('defaults smartLists to on, for older settings too', () => {
+    const storage = freshStorage();
+    expect(loadSettings(storage).smartLists).toBe(true);
+    storage.setItem('draftpane:settings', JSON.stringify({ theme: 'dark', smartLists: 0 }));
+    expect(loadSettings(storage).smartLists).toBe(true);
+    storage.setItem('draftpane:settings', JSON.stringify({ smartLists: false }));
+    expect(loadSettings(storage).smartLists).toBe(false);
   });
 
   it('falls back to defaults on invalid values, keeping valid ones', () => {
@@ -287,6 +410,7 @@ describe('settings', () => {
       defaultMode: 'auto',
       defaultView: 'raw',
       reopenLastFile: true,
+      smartLists: true,
     });
   });
 
@@ -298,6 +422,7 @@ describe('settings', () => {
       defaultMode: 'auto',
       defaultView: 'raw',
       reopenLastFile: true,
+      smartLists: true,
     });
   });
 });

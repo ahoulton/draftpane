@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ancestorFolders, compareTreePaths, folderRows } from '../src/folder-tree';
+import { ancestorFolders, compareTreePaths, filterFolder, folderRows, matchesQuery } from '../src/folder-tree';
 
 const PATHS = [
   'README.md',
@@ -60,5 +60,35 @@ describe('ancestorFolders', () => {
   it('lists the folders that must be expanded to reveal a file', () => {
     expect(ancestorFolders('projects/draftpane/roadmap.md')).toEqual(['projects', 'projects/draftpane']);
     expect(ancestorFolders('README.md')).toEqual([]);
+  });
+});
+
+describe('filterFolder', () => {
+  it('keeps matching files with every folder above them expanded', () => {
+    const { files, expanded } = filterFolder(entries, 'ROAD');
+    expect(files.map((f) => f.path)).toEqual(['projects/draftpane/roadmap.md']);
+    expect(folderRows(files, expanded).map((row) => `${row.depth}${row.name}`)).toEqual([
+      '0projects',
+      '1draftpane',
+      '2roadmap.md',
+    ]);
+  });
+
+  it('matches folder names, keeping everything inside the folder', () => {
+    const { files } = filterFolder(entries, 'journal');
+    expect(files.map((f) => f.path)).toEqual(['journal/archive/2025-summary.md', 'journal/2026-12-01.md']);
+  });
+
+  it('keeps everything for a blank query and nothing when nothing matches', () => {
+    expect(filterFolder(entries, '  ').files).toHaveLength(entries.length);
+    expect(filterFolder(entries, 'nope').files).toEqual([]);
+  });
+});
+
+describe('matchesQuery', () => {
+  it('matches case-insensitive substrings, ignoring surrounding spaces', () => {
+    expect(matchesQuery('Chapter One.md', ' chapter ')).toBe(true);
+    expect(matchesQuery('Chapter One.md', 'two')).toBe(false);
+    expect(matchesQuery('anything', '')).toBe(true);
   });
 });

@@ -17,6 +17,13 @@ export function isMarkdownName(name: string): boolean {
   return /\.(md|markdown|txt)$/i.test(name);
 }
 
+/** Why `name` (already trimmed) can't be used as a file or draft name, or null when it can. */
+export function filenameProblem(name: string): string | null {
+  if (name === '') return 'Name can’t be empty';
+  if (/[\\/:*?"<>|]/.test(name)) return 'A filename can’t contain \\ / : * ? " < > |';
+  return null;
+}
+
 export function isFileHandle(handle: FileSystemHandle | null | undefined): handle is FileSystemFileHandle {
   return handle?.kind === 'file';
 }
