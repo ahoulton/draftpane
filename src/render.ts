@@ -33,6 +33,17 @@ function containsMath(tokens: Token[]): boolean {
 }
 
 const TASK_MARKER = /^\[([ xX])\](?=\s|$)\s?/;
+/** A task item's source line, up to its box: quote markers, indent, list markers, `[`. */
+const TASK_LINE = /^((?:[ \t]*>[ \t]?)*(?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)+\[)([ xX])\](?=\s|$)/;
+
+/**
+ * Where a task item's tick sits in its source line (the character between `[` and `]`) and
+ * whether it is ticked, or null when the line is not a task item.
+ */
+export function taskTick(line: string): { offset: number; checked: boolean } | null {
+  const match = TASK_LINE.exec(line);
+  return match ? { offset: match[1]!.length, checked: match[2] !== ' ' } : null;
+}
 
 interface MathRenderEnv {
   [key: string | symbol]: unknown;
@@ -242,7 +253,11 @@ function deflistTermBoundary(state: StateBlock, startLine: number, endLine: numb
   return nextAfter === nextMax || state.src.charCodeAt(nextAfter) === 0x20 || state.src.charCodeAt(nextAfter) === 0x09;
 }
 
-/** GFM task lists: `- [ ] item` / `- [x] item` become disabled checkboxes. */
+/**
+ * GFM task lists: `- [ ] item` / `- [x] item` become checkboxes, wrapped with the item's text in
+ * a `<label>`. `data-task-line` is the item's first source line (0-based), so Read mode can
+ * tick the box by editing the source.
+ */
 function taskLists(state: StateCore): void {
   const tokens = state.tokens;
   for (let i = 2; i < tokens.length; i++) {
@@ -251,13 +266,95 @@ function taskLists(state: StateCore): void {
     if (inline.type !== 'inline' || tokens[i - 1]!.type !== 'paragraph_open' || listItem.type !== 'list_item_open') continue;
     const first = inline.children?.[0];
     const match = first?.type === 'text' ? TASK_MARKER.exec(first.content) : null;
-    if (!first || !match) continue;
+    if (!first || !match || !listItem.map) continue;
     first.content = first.content.slice(match[0].length);
     const checkbox = new state.Token('html_inline', '', 0);
-    checkbox.content = `<input type="checkbox" disabled${match[1] === ' ' ? '' : ' checked'}> `;
+    checkbox.content = `<label><input type="checkbox" data-task-line="${listItem.map[0]}"${match[1] === ' ' ? '' : ' checked'}> `;
+    const close = new state.Token('html_inline', '', 0);
+    close.content = '</label>';
     inline.children!.unshift(checkbox);
+    inline.children!.push(close);
     listItem.attrJoin('class', 'task-list-item');
   }
+}
+
+/** Leaf blocks that get a `data-line` (their first source line, 0-based) for scroll sync. */
+const LINE_BLOCKS: Record<string, true> = { code_block: true, hr: true };
+
+/**
+ * Every rendered block that opens a tag (and every leaf block) records where its source starts.
+ * Fences are marked by their renderer, since token attributes go on the inner `<code>`.
+ */
+function sourceLines(state: StateCore): void {
+  for (const token of state.tokens) {
+    if (!token.map || !token.block || token.hidden) continue;
+    if (token.nesting === 1 || LINE_BLOCKS[token.type]) token.attrSet('data-line', String(token.map[0]));
+  }
+}
+
+/**
+ * A heading's anchor the way GitHub makes it: lower case, punctuation and symbols dropped,
+ * spaces turned into hyphens.
+ */
+export function headingSlug(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, '')
+    .replace(/ /g, '-');
+}
+
+function inlineText(tokens: Token[]): string {
+  let text = '';
+  for (const token of tokens) {
+    if (token.type === 'text' || token.type === 'code_inline' || token.type === 'math_inline') text += token.content;
+    else if (token.children) text += inlineText(token.children);
+  }
+  return text;
+}
+
+/**
+ * Heading ids for in-document links (`[Setup](#setup)`), de-duplicated GitHub style (`a`,
+ * `a-1`, `a-2`). DOMPurify prefixes every id with `user-content-` (see `renderMarkdown`), so
+ * an id can never clobber a `document` property; `anchorTarget` resolves links accordingly.
+ */
+function headingIds(state: StateCore): void {
+  const used = new Set<string>();
+  const tokens = state.tokens;
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token.type !== 'heading_open') continue;
+    const base = headingSlug(inlineText(tokens[i + 1]!.children ?? []));
+    if (base === '') continue;
+    let slug = base;
+    for (let n = 1; used.has(slug); n++) slug = `${base}-${n}`;
+    used.add(slug);
+    token.attrSet('id', slug);
+  }
+}
+
+/** Prefix DOMPurify gives ids and names (`SANITIZE_NAMED_PROPS`), as GitHub does. */
+export const USER_CONTENT_PREFIX = 'user-content-';
+
+/**
+ * The element an in-document link (`#fragment`) points to inside `root`: the prefixed id or name
+ * first, then the literal one. Null when nothing matches.
+ */
+export function anchorTarget(root: ParentNode, fragment: string): Element | null {
+  let id = fragment.startsWith('#') ? fragment.slice(1) : fragment;
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    // A malformed escape is matched as written.
+  }
+  if (id === '') return null;
+  const candidates = [USER_CONTENT_PREFIX + id, id];
+  const named = [...root.querySelectorAll('[id], a[name]')];
+  for (const candidate of candidates) {
+    const found = named.find((el) => el.id === candidate || (el.tagName === 'A' && el.getAttribute('name') === candidate));
+    if (found) return found;
+  }
+  return null;
 }
 
 function renderKatexSlot(latex: string, displayMode: boolean, env: MathRenderEnv): string {
@@ -401,6 +498,15 @@ function unclosedTagsAsText(state: StateCore): void {
 
 markdown.core.ruler.after('inline', 'unclosed_tags', unclosedTagsAsText);
 markdown.core.ruler.push('task_lists', taskLists);
+markdown.core.ruler.push('heading_ids', headingIds);
+markdown.core.ruler.push('source_lines', sourceLines);
+
+const renderFence = markdown.renderer.rules.fence!;
+markdown.renderer.rules.fence = (tokens, idx, options, env, self) => {
+  const html = renderFence(tokens, idx, options, env, self);
+  const line = tokens[idx]!.map?.[0];
+  return line === undefined ? html : html.replace(/^<pre/, `<pre data-line="${line}"`);
+};
 
 markdown.renderer.rules.math_block = (tokens, idx, _options, env) =>
   renderKatexSlot(tokens[idx]!.content, true, env as unknown as MathRenderEnv);
@@ -437,7 +543,7 @@ export async function renderMarkdown(source: string): Promise<string> {
       console.error('DraftPane: could not load KaTeX, showing math as source', error);
     }
   }
-  const sanitized = DOMPurify.sanitize(markdown.renderer.render(tokens, markdown.options, env));
+  const sanitized = DOMPurify.sanitize(markdown.renderer.render(tokens, markdown.options, env), { SANITIZE_NAMED_PROPS: true });
   if (env.slots.length === 0) return sanitized;
   const placeholder = new RegExp(`<(?:div|span) data-dp-math="${env.nonce}-(\\d+)"><\\/(?:div|span)>`, 'g');
   return sanitized.replace(placeholder, (_, index: string) => env.slots[Number(index)] ?? '');

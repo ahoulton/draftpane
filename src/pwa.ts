@@ -1,4 +1,10 @@
-import { loadAppInstallState, saveAppInstallState, type AppInstallState } from './storage';
+import {
+  loadAppInstallState,
+  loadOfflineReadyShown,
+  saveAppInstallState,
+  saveOfflineReadyShown,
+  type AppInstallState,
+} from './storage';
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -24,6 +30,10 @@ export interface InstallControllerOptions {
   onAvailabilityChange: () => void;
   onPromptOnLoad: () => void;
   onInstalled: () => void;
+  /** A new service worker took over a page an older one controlled; the page runs stale code. */
+  onUpdate: () => void;
+  /** The first service worker took control: the app now works offline. Reported once per browser. */
+  onOfflineReady: () => void;
 }
 
 function isStandaloneMode(): boolean {
@@ -82,9 +92,28 @@ export function createInstallController(options: InstallControllerOptions): Inst
       window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.addEventListener('appinstalled', handleAppInstalled);
 
-      if (navigator.serviceWorker?.register) {
-        void navigator.serviceWorker.register('/sw.js').catch(() => {});
-      }
+      const serviceWorker = navigator.serviceWorker;
+      if (!serviceWorker?.register) return;
+      // Without a controller at load this is a first visit (or a hard reload), so the first
+      // takeover means "offline ready", not "updated"; the stored flag tells the two apart later.
+      const hadController = serviceWorker.controller !== null;
+      serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController || loadOfflineReadyShown(options.storage)) {
+          options.onUpdate();
+        } else {
+          saveOfflineReadyShown(options.storage);
+          options.onOfflineReady();
+        }
+      });
+      void serviceWorker
+        .register('/sw.js')
+        .then((registration) => {
+          // Long-lived tabs and app windows only check for a new version on navigation.
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') void registration.update().catch(() => {});
+          });
+        })
+        .catch(() => {});
     },
 
     async promptInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {

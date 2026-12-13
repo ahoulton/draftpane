@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createInstallController, type BeforeInstallPromptEvent } from '../src/pwa';
-import { loadAppInstallState, saveAppInstallState } from '../src/storage';
+import { loadAppInstallState, loadOfflineReadyShown, saveAppInstallState, saveOfflineReadyShown } from '../src/storage';
 
 function freshStorage(): Storage {
   const map = new Map<string, string>();
@@ -26,12 +26,19 @@ function makeBeforeInstallPromptEvent(outcome: 'accepted' | 'dismissed'): Before
   event.userChoice = Promise.resolve({ outcome });
   return event;
 }
+function stubServiceWorker(controller: object | null) {
+  const update = vi.fn().mockResolvedValue(undefined);
+  const register = vi.fn().mockResolvedValue({ update });
+  const serviceWorker = Object.assign(new EventTarget(), { register, controller });
+  vi.stubGlobal('navigator', { ...navigator, serviceWorker });
+  return { serviceWorker, register, update };
+}
+
 describe('createInstallController', () => {
   let registerSpy: Mock;
 
   beforeEach(() => {
-    registerSpy = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal('navigator', { ...navigator, serviceWorker: { register: registerSpy } });
+    registerSpy = stubServiceWorker(null).register;
   });
 
   afterEach(() => {
@@ -47,6 +54,8 @@ describe('createInstallController', () => {
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad,
       onInstalled: vi.fn(),
+      onUpdate: vi.fn(),
+      onOfflineReady: vi.fn(),
     });
     controller.register();
     expect(registerSpy).toHaveBeenCalledWith('/sw.js');
@@ -68,6 +77,8 @@ describe('createInstallController', () => {
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad,
       onInstalled: vi.fn(),
+      onUpdate: vi.fn(),
+      onOfflineReady: vi.fn(),
     });
     controller.register();
 
@@ -84,6 +95,8 @@ describe('createInstallController', () => {
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad: vi.fn(),
       onInstalled: vi.fn(),
+      onUpdate: vi.fn(),
+      onOfflineReady: vi.fn(),
     });
     controller.register();
 
@@ -104,6 +117,8 @@ describe('createInstallController', () => {
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad: vi.fn(),
       onInstalled,
+      onUpdate: vi.fn(),
+      onOfflineReady: vi.fn(),
     });
     controller.register();
 
@@ -127,6 +142,8 @@ describe('createInstallController', () => {
       onAvailabilityChange: vi.fn(),
       onPromptOnLoad: vi.fn(),
       onInstalled: vi.fn(),
+      onUpdate: vi.fn(),
+      onOfflineReady: vi.fn(),
     });
     controller.register();
 
@@ -134,5 +151,79 @@ describe('createInstallController', () => {
 
     window.dispatchEvent(makeBeforeInstallPromptEvent('accepted'));
     expect(controller.canPrompt).toBe(true);
+  });
+});
+
+describe('service worker updates', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function register(storage: Storage) {
+    const onUpdate = vi.fn();
+    const onOfflineReady = vi.fn();
+    createInstallController({
+      storage,
+      onAvailabilityChange: vi.fn(),
+      onPromptOnLoad: vi.fn(),
+      onInstalled: vi.fn(),
+      onUpdate,
+      onOfflineReady,
+    }).register();
+    return { onUpdate, onOfflineReady };
+  }
+
+  it('offers a reload when a new worker replaces the one that loaded the page', () => {
+    const { serviceWorker } = stubServiceWorker({});
+    const { onUpdate, onOfflineReady } = register(freshStorage());
+
+    serviceWorker.dispatchEvent(new Event('controllerchange'));
+
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onOfflineReady).not.toHaveBeenCalled();
+  });
+
+  it('reports offline readiness once, not an update, when the first worker takes control', () => {
+    const storage = freshStorage();
+    const first = stubServiceWorker(null);
+    const firstVisit = register(storage);
+    first.serviceWorker.dispatchEvent(new Event('controllerchange'));
+
+    expect(firstVisit.onOfflineReady).toHaveBeenCalledTimes(1);
+    expect(firstVisit.onUpdate).not.toHaveBeenCalled();
+    expect(loadOfflineReadyShown(storage)).toBe(true);
+
+    // A later takeover in the same uncontrolled page is a real update.
+    first.serviceWorker.dispatchEvent(new Event('controllerchange'));
+    expect(firstVisit.onUpdate).toHaveBeenCalledTimes(1);
+    expect(firstVisit.onOfflineReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a takeover after a hard reload as an update once offline readiness was shown', () => {
+    const storage = freshStorage();
+    saveOfflineReadyShown(storage);
+    const { serviceWorker } = stubServiceWorker(null);
+    const { onUpdate, onOfflineReady } = register(storage);
+
+    serviceWorker.dispatchEvent(new Event('controllerchange'));
+
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(onOfflineReady).not.toHaveBeenCalled();
+  });
+
+  it('checks for a new version when the page becomes visible again', async () => {
+    const { update } = stubServiceWorker({});
+    register(freshStorage());
+    await vi.waitFor(() => expect(navigator.serviceWorker.register).toHaveBeenCalled());
+    await Promise.resolve();
+
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(update).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(update).toHaveBeenCalledTimes(1);
   });
 });

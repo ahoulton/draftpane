@@ -1,6 +1,7 @@
 {
   "name": "DraftPane",
   "short_name": "DraftPane",
+  "id": "/",
   "description": "A frictionless, minimalist Markdown editor that keeps your writing in your browser or on your disk.",
   "start_url": "/",
   "scope": "/",
@@ -31,6 +32,12 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/favicon.svg",

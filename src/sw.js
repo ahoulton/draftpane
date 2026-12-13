@@ -8,7 +8,20 @@ const SHELL_URLS = [
   '/apple-touch-icon.png',
   '/icon-192.png',
   '/icon-512.png',
+  '/icon-maskable-512.png',
 ];
+
+/**
+ * Hashed build output under /assets/ is never HTML. Getting HTML back means the host's SPA
+ * fallback answered for a file a newer deploy removed, which must not be cached as that file.
+ */
+function isHtmlFallback(url, response) {
+  return url.pathname.startsWith('/assets/') && (response.headers.get('content-type') ?? '').includes('text/html');
+}
+
+function isCacheable(url, response) {
+  return response.ok && response.type === 'basic' && !isHtmlFallback(url, response);
+}
 
 async function precacheShell() {
   const indexResponse = await fetch('/', { cache: 'reload' });
@@ -26,7 +39,7 @@ async function precacheShell() {
   const fetchedAssets = await Promise.all(
     [...assetUrls].map(async (url) => {
       const response = await fetch(url);
-      if (!response.ok || response.type !== 'basic') {
+      if (!isCacheable(new URL(url, self.location.origin), response)) {
         throw new Error(`Failed to fetch shell asset ${url}: ${response.status}`);
       }
       return [url, response];
@@ -54,7 +67,7 @@ async function precacheShell() {
   const fetchedLazy = await Promise.all(
     [...lazyUrls].map(async (url) => {
       const response = await fetch(url);
-      if (!response.ok || response.type !== 'basic') {
+      if (!isCacheable(new URL(url, self.location.origin), response)) {
         throw new Error(`Failed to fetch shell asset ${url}: ${response.status}`);
       }
       return [url, response];
@@ -102,8 +115,11 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(CACHE_NAME);
       try {
         const response = await fetch(event.request);
-        if (response.ok && response.type === 'basic') {
+        if (isCacheable(url, response)) {
           cache.put(event.request, response.clone()).catch(() => {});
+        } else if (isHtmlFallback(url, response)) {
+          // An older copy may still be cached; otherwise pass the fallback through uncached.
+          return (await caches.match(event.request)) ?? response;
         }
         return response;
       } catch {

@@ -1,4 +1,5 @@
 import { regexpError, type FindOptions, type MatchStatus } from './find';
+import { IS_MAC as MAC } from './ui';
 
 /**
  * The find panel's DOM and the bits of rendering shared by the editor's panel
@@ -29,6 +30,23 @@ export function panelOverlap(panel: Box, scroller: Box): number {
   return empty || !covers ? 0 : Math.ceil(panel.bottom - scroller.top) + PANEL_GAP;
 }
 
+/**
+ * The visible text column of a scroller that spans the window: the scroller's height, and the
+ * width of `content` minus the side padding that centres the text. The panel only needs room
+ * when it covers this, not the empty margins beside it.
+ */
+export function textColumn(scroller: Element, content: Element): Box {
+  const outer = scroller.getBoundingClientRect();
+  const inner = content.getBoundingClientRect();
+  const style = getComputedStyle(content);
+  return {
+    top: outer.top,
+    bottom: outer.bottom,
+    left: inner.left + (parseFloat(style.paddingLeft) || 0),
+    right: inner.right - (parseFloat(style.paddingRight) || 0),
+  };
+}
+
 const ICONS = {
   chevron: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>',
   up: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" /></svg>',
@@ -36,8 +54,24 @@ const ICONS = {
   close: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>',
 };
 
-export const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent);
 const MOD = MAC ? '⌘' : 'Ctrl+';
+const ALT = MAC ? '⌥' : 'Alt+';
+
+/** Option toggles bound to Alt+letter inside both find panels (VS Code's keys), by physical key. */
+const OPTION_KEYS: Record<string, 'caseSensitive' | 'wholeWord' | 'regexp'> = {
+  KeyC: 'caseSensitive',
+  KeyW: 'wholeWord',
+  KeyR: 'regexp',
+};
+
+/**
+ * The find option a keydown toggles (Alt+C case, Alt+W whole word, Alt+R regex), or null.
+ * Matched by `event.code`, since Alt+letter types a different character on macOS and some layouts.
+ */
+export function optionShortcut(event: KeyboardEvent): 'caseSensitive' | 'wholeWord' | 'regexp' | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return null;
+  return OPTION_KEYS[event.code] ?? null;
+}
 
 let panelIds = 0;
 
@@ -101,9 +135,12 @@ export function createFindPanelDom(label: string): FindPanelDom {
   count.setAttribute('role', 'status');
   findInput.setAttribute('aria-describedby', count.id);
 
-  const caseButton = button('find-option', 'Match case', 'Aa');
-  const wordButton = button('find-option', 'Match whole word', '<span class="find-word">ab</span>');
-  const regexpButton = button('find-option', 'Use regular expression', '.*');
+  const caseButton = button('find-option', `Match case (${ALT}C)`, 'Aa');
+  const wordButton = button('find-option', `Match whole word (${ALT}W)`, '<span class="find-word">ab</span>');
+  const regexpButton = button('find-option', `Use regular expression (${ALT}R)`, '.*');
+  caseButton.setAttribute('aria-keyshortcuts', 'Alt+C');
+  wordButton.setAttribute('aria-keyshortcuts', 'Alt+W');
+  regexpButton.setAttribute('aria-keyshortcuts', 'Alt+R');
   const prevButton = button('find-icon', 'Previous match (Shift+Enter)', ICONS.up);
   const nextButton = button('find-icon', 'Next match (Enter)', ICONS.down);
   const closeButton = button('find-icon', 'Close (Escape)', ICONS.close);

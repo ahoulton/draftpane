@@ -2,8 +2,9 @@ import 'katex/dist/katex.min.css';
 import './styles.css';
 
 import { MarkdownEditor } from './editor';
-import { renderMarkdown } from './render';
-import { countWords, readingMinutes } from './stats';
+import { anchorTarget, renderMarkdown, taskTick } from './render';
+import { previewSelectionLine, previewTopLine, previewVisibleLines, scrollPreviewTo, scrollPreviewToLine } from './scroll-sync';
+import { countWords, readingLabel, wordsLabel } from './stats';
 import { debounce } from './debounce';
 import {
   DraftStore,
@@ -14,7 +15,9 @@ import {
   saveReopenDismissed,
   saveSettings,
   storageBytes,
+  uniqueName,
   type DefaultModePreference,
+  type DraftMeta,
   type Mode,
   type Settings,
   type ThemePreference,
@@ -26,6 +29,7 @@ import {
   createUntitledFile,
   downloadText,
   ensureWritePermission,
+  filenameProblem,
   forgetFile,
   forgetFolder,
   isDirectoryHandle,
@@ -44,14 +48,16 @@ import {
   supportsFolderAccess,
   writeText,
   type FolderEntry,
+  type RememberedFile,
 } from './files';
-import { ancestorFolders, folderRows, type FolderRow } from './folder-tree';
+import { ancestorFolders, filterFolder, folderRows, matchesQuery, type FolderRow } from './folder-tree';
 import { createInstallController } from './pwa';
 import { createToolbar } from './toolbar';
+import { FORMAT_COMMANDS, shortcutLabel } from './format';
 import { findShortcut } from './find-panel';
 import { PreviewFind, previewPlaceholder } from './preview-find';
 import { LoadingIndicator } from './loading';
-import { MOD_KEY, byId, confirmDialog, formatBytes, notify, timeAgo } from './ui';
+import { IS_MAC, byId, chooseDialog, confirmDialog, formatBytes, notify, radioGroup, timeAgo } from './ui';
 
 interface DraftDoc {
   kind: 'draft';
@@ -84,6 +90,8 @@ interface OpenFolder {
 const DRAFT_AUTOSAVE_MS = 400;
 const DISK_AUTOSAVE_MS = 1000;
 const STATS_DEBOUNCE_MS = 150;
+/** How long "Saved ✓" confirms an explicit save. */
+const SAVED_FLASH_MS = 1500;
 const DEFAULT_EDITOR_WIDTH = 720;
 const MAX_MATH_FIT_STEPS = 8;
 /** Bisection steps when fitting a table's math: precision is the widest formula / 2^n. */
@@ -96,13 +104,32 @@ const MATH_FIT_MARGIN = 0.995;
 const store = new DraftStore(localStorage);
 const settings: Settings = loadSettings(localStorage);
 const editor = new MarkdownEditor(byId('editor'), onDocChange, byId('find-host'));
+editor.setSmartLists(settings.smartLists);
 const toolbar = createToolbar(byId('format-toolbar'), () => editor.view);
+editor.onUpdate = (update) => {
+  if (update.docChanged || update.selectionSet || update.focusChanged) toolbar.refresh();
+  // A selection shows its own word count, so selecting (or clearing a selection) refreshes the stats.
+  const selecting = (state: typeof update.state): boolean => state.selection.ranges.some((r) => !r.empty);
+  if (update.selectionSet && !update.docChanged && (selecting(update.state) || selecting(update.startState))) statsSoon.schedule();
+};
 
 let doc: Doc = { kind: 'draft', id: store.active.id };
 let currentMode: Mode = 'write';
 let currentView: View = settings.defaultView;
 let saveState: SaveState = 'saved';
 let saveError: string | null = null;
+/** When the open document last matched its stored copy; shown in the save status tooltip. */
+let lastSavedAt: number | null = null;
+/** A failed save shows one toast; set until a save succeeds or the user saves explicitly. */
+let saveErrorReported = false;
+/** "Saved ✓" briefly confirms an explicit save. */
+let savedFlash = false;
+let savedFlashTimer: number | undefined;
+/** Mode and view the user picked this session; later documents keep them (Auto mode still picks by content). */
+let chosenMode: Mode | null = null;
+let chosenView: View | null = null;
+/** Whole-document word count, recounted only after the text changes. */
+let docWords: number | null = null;
 let diskWrite: Promise<void> = Promise.resolve();
 /** True from the moment a disk write is queued until its chain settles. */
 let diskWritePending = false;
@@ -113,6 +140,10 @@ let clearingBrowser = false;
 let launchedFromFile = false;
 let folder: OpenFolder | null = null;
 let folderScan = 0;
+/** The remembered file from last session, while reopening it waits for the user to allow access. */
+let pendingReopen: RememberedFile | null = null;
+/** The next opening of the file menu focuses the name field instead of the current row. */
+let focusRenameOnOpen = false;
 const saveDraftSoon = debounce(() => saveDraft(), DRAFT_AUTOSAVE_MS);
 const saveDiskSoon = debounce(() => {
   void saveDisk();
@@ -134,14 +165,15 @@ const loadingInert = [byId('editor'), preview, byId('find-dock'), byId('format-t
 let refocusAfterLoading = false;
 /** Covers the text area while a document load runs past `LOADING_DELAY_MS`. */
 const loading = new LoadingIndicator({
-  show: () => {
+  show: (name) => {
     const active = document.activeElement;
     refocusAfterLoading = active !== null && loadingInert.some((region) => region.contains(active));
     for (const region of loadingInert) region.inert = true;
     canvas.setAttribute('aria-busy', 'true');
     loadingOverlay.hidden = false;
-    loadingStatus.textContent = 'Loading document…';
+    labelLoading(name);
   },
+  relabel: (name) => labelLoading(name),
   hide: () => {
     for (const region of loadingInert) region.inert = false;
     canvas.removeAttribute('aria-busy');
@@ -149,10 +181,17 @@ const loading = new LoadingIndicator({
     loadingStatus.textContent = '';
     // Going inert dropped focus to the page; give it back unless the user has moved on.
     const active = document.activeElement;
-    if (refocusAfterLoading && (active === null || active === document.body) && currentMode === 'write') editor.focus();
+    const lost = active === null || active === document.body || loadingOverlay.contains(active);
+    if (refocusAfterLoading && lost && currentMode === 'write') editor.focus();
     refocusAfterLoading = false;
   },
 });
+
+function labelLoading(name: string | undefined): void {
+  const label = name === undefined ? 'Loading document…' : `Opening “${name}”…`;
+  byId('loading-text').textContent = label;
+  loadingStatus.textContent = label;
+}
 
 const installController = createInstallController({
   storage: localStorage,
@@ -165,22 +204,73 @@ const installController = createInstallController({
     refreshSettingsPopover();
     notify('DraftPane installed');
   },
+  onUpdate: () => {
+    notify('DraftPane was updated', {
+      label: 'Reload',
+      run: () => {
+        // Disk files keep going through the beforeunload save prompt.
+        if (doc.kind === 'draft') flushDraft();
+        location.reload();
+      },
+    });
+  },
+  onOfflineReady: () => notify('Ready to work offline'),
 });
 // ── Chrome: filename, status, footer ──────────────────────────────────────────
 
 function statusText(state: SaveState): string {
-  if (doc.kind === 'draft') {
-    return { saved: 'Saved to Browser', dirty: 'Unsaved changes', saving: 'Saving…', error: 'Save failed' }[state];
+  switch (state) {
+    case 'saved':
+      return savedFlash ? 'Saved ✓' : doc.kind === 'draft' ? 'Saved to Browser' : 'Synced to Disk';
+    // "Edited" while autosave is about to run; "Unsaved changes" when nothing will save it on its own.
+    case 'dirty':
+      return saveDraftSoon.pending || saveDiskSoon.pending ? 'Edited' : 'Unsaved changes';
+    case 'saving':
+      return 'Saving…';
+    case 'error':
+      return 'Save failed';
   }
-  return { saved: 'Synced to Disk', dirty: 'Unsaved changes', saving: 'Saving…', error: 'Save failed' }[state];
 }
 
 function setSaveState(state: SaveState, error?: string | null): void {
   saveState = state;
   saveError = state === 'error' ? (error ?? 'Something went wrong') : null;
+  if (state === 'saved') saveErrorReported = false;
+  else {
+    savedFlash = false;
+    clearTimeout(savedFlashTimer);
+  }
   byId('status-text').textContent = saveError ?? statusText(state);
+  byId('status-dot').dataset.state = state;
+  byId('file-status').dataset.state = state;
   byId('file-name').textContent = displayName();
-  document.title = `${displayName()} · DraftPane`;
+  const unsaved = state === 'dirty' || state === 'error';
+  document.title = `${unsaved ? '• ' : ''}${displayName()} · DraftPane`;
+  if (popover.matches(':popover-open')) renderSaveError();
+}
+
+/** The save status tooltip, e.g. "Saved to Browser · last saved 5 minutes ago"; built on hover so the time is current. */
+function statusTooltip(): string {
+  const status = saveError ?? statusText(saveState);
+  return lastSavedAt === null ? status : `${status} · last saved ${timeAgo(lastSavedAt)}`;
+}
+
+/** Briefly shows "Saved ✓" to confirm an explicit save. */
+function flashSaved(): void {
+  clearTimeout(savedFlashTimer);
+  savedFlash = true;
+  setSaveState('saved');
+  savedFlashTimer = window.setTimeout(() => {
+    savedFlash = false;
+    if (saveState === 'saved') setSaveState('saved');
+  }, SAVED_FLASH_MS);
+}
+
+/** Offers a retry the first time saving fails; later failures only update the status until a save succeeds. */
+function reportSaveFailure(): void {
+  if (saveErrorReported || saveError === null) return;
+  saveErrorReported = true;
+  notify(`Save failed: ${saveError}`, { label: 'Retry', run: saveNow });
 }
 
 function displayName(): string {
@@ -188,17 +278,27 @@ function displayName(): string {
 }
 
 function updateStats(): void {
-  const words = countWords(editor.text);
-  byId('stat-words').textContent = String(words);
-  byId('stat-time').textContent = String(readingMinutes(words));
+  docWords ??= countWords(editor.text);
+  const { state } = editor.view;
+  // A selection counts only where it can be seen: the editor, not the rendered preview.
+  const ranges = preview.hidden ? state.selection.ranges.filter((r) => !r.empty) : [];
+  const selected = ranges.length > 0 ? countWords(ranges.map((r) => state.sliceDoc(r.from, r.to)).join('\n')) : null;
+  byId('stat-words').textContent = wordsLabel(docWords, selected);
+  const reading = readingLabel(docWords);
+  const time = byId('stat-time');
+  time.textContent = reading ?? '';
+  time.hidden = reading === null;
 }
 
 function afterLoad(): void {
-  currentMode = resolveModeForContent(editor.text, settings.defaultMode);
-  currentView = settings.defaultView;
+  // Auto picks the mode from each document's content; otherwise a mode or view the user chose carries over.
+  currentMode = chosenMode !== null && settings.defaultMode !== 'auto' ? chosenMode : resolveModeForContent(editor.text, settings.defaultMode);
+  currentView = chosenView ?? settings.defaultView;
+  lastSavedAt = (doc.kind === 'draft' ? store.active.updatedAt : doc.lastModified) || null;
+  // applyMode() refreshes the stats, so the new document's words are counted there.
+  docWords = null;
   applyMode();
   preview.scrollTop = 0;
-  updateStats();
   setSaveState(doc.kind === 'file' ? (fileDirty() ? 'dirty' : 'saved') : 'saved');
   if (popover.matches(':popover-open')) refreshPopover();
 }
@@ -211,11 +311,13 @@ function fileDirty(): boolean {
 
 function onDocChange(): void {
   if (doc.kind === 'file') {
-    setSaveState(fileDirty() ? 'dirty' : 'saved');
     if (fileDirty()) saveDiskSoon.schedule();
+    setSaveState(fileDirty() ? 'dirty' : 'saved');
   } else {
     saveDraftSoon.schedule();
+    setSaveState('dirty');
   }
+  docWords = null;
   statsSoon.schedule();
 }
 
@@ -223,9 +325,13 @@ function saveDraft(): void {
   if (doc.kind !== 'draft') return;
   try {
     store.write(doc.id, editor.text);
+    // Until the user names it, a draft takes its name from its opening heading.
+    store.autoName(doc.id, editor.text);
+    lastSavedAt = Date.now();
     setSaveState('saved');
   } catch (error) {
     setSaveState('error', describeError(error));
+    reportSaveFailure();
   }
 }
 
@@ -259,15 +365,19 @@ async function writeDisk(target: FileDoc, text: string): Promise<void> {
     const lastModified = await writeText(target.handle, text);
     target.savedText = text;
     target.lastModified = lastModified;
-    if (doc === target) setSaveState(fileDirty() ? 'dirty' : 'saved');
+    if (doc !== target) return;
+    lastSavedAt = Date.now();
+    setSaveState(fileDirty() ? 'dirty' : 'saved');
   } catch (error) {
     if (doc !== target) return;
     setSaveState('error', describeError(error));
     if (isPermissionError(error)) {
-      notify(`${MOD_KEY}+S needs permission to write to disk`, {
+      notify(`DraftPane needs permission to save “${target.name}”`, {
         label: 'Allow writing',
         run: () => grantAndSave(),
       });
+    } else {
+      reportSaveFailure();
     }
   }
 }
@@ -281,9 +391,11 @@ async function grantAndSave(): Promise<void> {
   void saveDisk();
 }
 
+const PERMISSION_DENIED = 'Permission to save was denied';
+
 function describeError(error: unknown): string {
   if (error instanceof DOMException) {
-    if (error.name === 'NotAllowedError') return 'Permission to save was denied';
+    if (error.name === 'NotAllowedError') return PERMISSION_DENIED;
     if (error.name === 'NotFoundError') return 'The file is no longer on disk';
     if (error.name === 'QuotaExceededError') return 'Browser storage is full';
   }
@@ -295,11 +407,16 @@ function isPermissionError(error: unknown): boolean {
 }
 
 function saveNow(): void {
+  // An explicit save always reports how it went.
+  saveErrorReported = false;
   if (doc.kind === 'draft') {
-    flushDraft();
+    if (flushDraft()) flashSaved();
   } else {
+    const target = doc;
     saveDiskSoon.cancel();
-    void saveDisk();
+    void saveDisk().then(() => {
+      if (doc === target && saveState === 'saved') flashSaved();
+    });
   }
 }
 
@@ -307,7 +424,8 @@ function saveNow(): void {
 
 /**
  * Flushes the current document and stops watching its file. Returns false when
- * the user declined to discard unsaved work.
+ * the user declined to discard unsaved work. An empty draft the user never named is
+ * removed on the way out, so trying "New Draft" never piles up blank `untitled-N.md`s.
  */
 async function leaveCurrent(): Promise<boolean> {
   if (doc.kind === 'draft') {
@@ -319,6 +437,7 @@ async function leaveCurrent(): Promise<boolean> {
         danger: true,
       });
     }
+    if (isBlankDraft(doc.id) && store.list().length > 1) store.remove(doc.id);
     return true;
   }
   saveDiskSoon.cancel();
@@ -335,6 +454,14 @@ async function leaveCurrent(): Promise<boolean> {
   unwatch();
   await forgetFile();
   return true;
+}
+
+/** A draft with no text whose name the user never chose (still untitled or heading-named). */
+function isBlankDraft(id: string): boolean {
+  const draft = store.get(id);
+  if (!draft || draft.userNamed) return false;
+  const text = doc.kind === 'draft' && doc.id === id ? editor.text : store.read(id);
+  return text.trim() === '';
 }
 
 /**
@@ -355,7 +482,7 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
     return false;
   }
   const generation = ++openGeneration;
-  const loaded = loading.begin();
+  const loaded = loading.begin(customName ?? handle.name);
   try {
     let file: File;
     try {
@@ -386,6 +513,7 @@ async function openHandle(handle: FileSystemFileHandle, customName?: string): Pr
     watch(handle);
     await rememberFile({ handle, name });
     saveReopenDismissed(localStorage, false);
+    pendingReopen = null;
     if (generation !== openGeneration) return false;
     afterLoad();
     return true;
@@ -409,39 +537,91 @@ async function switchDraft(id: string): Promise<void> {
   showDraft(id);
 }
 
+/**
+ * Shows a fresh draft and offers to name it. An empty, never-named draft (the one open, or
+ * the last one used when a disk file is open) is reused instead of adding another.
+ */
 async function newDraft(): Promise<void> {
   supersedeLoads();
-  if (!(await leaveCurrent())) return;
-  store.create();
-  showDraft(store.active.id);
+  if (doc.kind !== 'draft' || !isBlankDraft(doc.id)) {
+    if (!(await leaveCurrent())) return;
+    if (doc.kind === 'file' && isBlankDraft(store.active.id)) {
+      showDraft(store.active.id);
+    } else {
+      try {
+        showDraft(store.create().id);
+      } catch (error) {
+        notify(`Could not create a draft: ${describeError(error)}`);
+        return;
+      }
+    }
+  }
+  promptRename();
 }
 
-async function importAsDraft(file: File): Promise<void> {
-  if (!isMarkdownName(file.name)) {
-    notify(`“${file.name}” isn’t a Markdown or text file`);
+/**
+ * Imports files as browser drafts (each keeps its file name) and shows the first. `skipped`
+ * counts dropped items that were never files (folders); with more than one item, a toast
+ * sums up what was imported and what was left out.
+ */
+async function importAsDrafts(files: readonly File[], skipped = 0): Promise<void> {
+  const markdown = files.filter((file) => isMarkdownName(file.name));
+  const first = markdown[0];
+  if (!first) {
+    const only = files[0];
+    notify(
+      files.length === 1 && skipped === 0 && only
+        ? `“${only.name}” isn’t a Markdown or text file`
+        : 'Nothing to open — only .md, .markdown and .txt files can be opened',
+    );
     return;
   }
   const generation = ++openGeneration;
-  const loaded = loading.begin();
+  const loaded = loading.begin(first.name);
   try {
-    let text: string;
-    try {
-      text = await file.text();
-    } catch (error) {
-      if (generation === openGeneration) notify(`Could not read “${file.name}”: ${describeError(error)}`);
+    // Read everything before leaving the current document, so failed reads leave it untouched.
+    const results = await Promise.allSettled(markdown.map((file) => file.text()));
+    if (generation !== openGeneration) return;
+    const readable = markdown.flatMap((file, i) => {
+      const result = results[i]!;
+      return result.status === 'fulfilled' ? [{ name: file.name, text: result.value }] : [];
+    });
+    if (readable.length === 0) {
+      const failure = results[0];
+      notify(`Could not read “${first.name}”: ${describeError(failure?.status === 'rejected' ? failure.reason : null)}`);
       return;
     }
-    if (generation !== openGeneration) return;
     if (!(await leaveCurrent()) || generation !== openGeneration) return;
-    try {
-      store.create(file.name, text);
-      showDraft(store.active.id);
-    } catch (error) {
-      notify(describeError(error));
+    const created: DraftMeta[] = [];
+    let storageError: unknown = null;
+    for (const { name, text } of readable) {
+      try {
+        created.push(store.create(name, text));
+      } catch (error) {
+        storageError = error;
+        break;
+      }
     }
+    const shown = created[0];
+    if (!shown) {
+      notify(describeError(storageError));
+      return;
+    }
+    showDraft(shown.id);
+    const total = files.length + skipped;
+    if (total > 1 || created.length < readable.length) notify(importSummary(created, total, storageError));
   } finally {
     loaded();
   }
+}
+
+function importSummary(created: readonly DraftMeta[], total: number, storageError: unknown): string {
+  const first = created[0]?.name ?? '';
+  const imported = created.length === 1 ? `Imported “${first}”` : `Imported ${created.length} drafts — showing “${first}”`;
+  const left = total - created.length;
+  if (left === 0) return imported;
+  const reason = storageError === null ? 'not Markdown or unreadable' : describeError(storageError);
+  return `${imported} · ${left} skipped (${reason})`;
 }
 
 async function importFile(): Promise<void> {
@@ -455,9 +635,10 @@ async function importFile(): Promise<void> {
     }
   }
   const file = await chooseFileFallback();
-  if (file) await importAsDraft(file);
+  if (file) await importAsDrafts([file]);
 }
 
+/** "Move to Disk…" for a draft (the draft becomes the file), "Save As…" for a disk file. */
 async function changeLocation(): Promise<void> {
   if (!supportsFileAccess || doc.kind !== 'file' && !isDraftDirty() && editor.text === '') return;
   const suggested = displayName();
@@ -473,13 +654,19 @@ async function changeLocation(): Promise<void> {
     watch(handle);
     await rememberFile({ handle, name: handle.name });
     saveReopenDismissed(localStorage, false);
+    pendingReopen = null;
     setSaveState('saved');
-    notify('Saved to disk — the document is now synced with that file');
+    notify(
+      previous.kind === 'draft'
+        ? `Moved “${suggested}” to disk — edits now save to that file`
+        : `Saved as “${handle.name}” — edits now save to that file`,
+    );
   } catch (error) {
     notify(`Could not save: ${describeError(error)}`);
   }
 }
 
+/** "Save a Copy…" (or "Download" without File System Access): a one-off copy, not linked. */
 async function exportFile(): Promise<void> {
   const name = displayName();
   const text = editor.text;
@@ -491,17 +678,25 @@ async function exportFile(): Promise<void> {
     const handle = await pickSaveTarget(name);
     if (!handle) return;
     await writeText(handle, text);
-    notify('Exported');
+    notify(`Saved a copy as “${handle.name}”`);
   } catch (error) {
-    notify(`Export failed: ${describeError(error)}`);
+    notify(`Could not save a copy: ${describeError(error)}`);
   }
 }
 
 async function closeFile(): Promise<void> {
   if (doc.kind !== 'file') return;
   supersedeLoads();
+  const closed = doc.name;
   if (!(await leaveCurrent())) return;
   showDraft(store.active.id);
+  notify(`Closed ${closed}.`);
+}
+
+async function reopenRemembered(): Promise<void> {
+  const remembered = pendingReopen;
+  if (!remembered) return;
+  if (await ensureWritePermission(remembered.handle, true)) await openHandle(remembered.handle, remembered.name);
 }
 
 // ── Folders ───────────────────────────────────────────────────────────────────
@@ -524,9 +719,19 @@ async function openFolder(handle: FileSystemDirectoryHandle): Promise<void> {
 }
 
 function closeFolder(): void {
+  const closed = folder;
+  if (!closed) return;
   folder = null;
   void forgetFolder();
   renderFolder();
+  // The section is gone with the focused button; land on something nearby in the menu.
+  if (popover.matches(':popover-open') && !popover.contains(document.activeElement)) byId('import-file').focus();
+  notify(`Closed folder “${closed.handle.name}”`, {
+    label: 'Undo',
+    run: () => {
+      if (folder === null) void openFolder(closed.handle);
+    },
+  });
 }
 
 /** Re-lists the folder; runs whenever the file menu refreshes so renames and outside edits show up. */
@@ -586,28 +791,33 @@ async function newFolderFile(): Promise<void> {
     notify(`Could not create a file: ${describeError(error)}`);
     return;
   }
-  await openHandle(handle);
+  if (await openHandle(handle)) promptRename();
 }
 
 // ── Renaming ──────────────────────────────────────────────────────────────────
 
 async function renameTo(rawName: string): Promise<void> {
   const name = rawName.trim();
-  if (name === '' || /[\\/:*?"<>|]/.test(name)) {
-    showRenameHint('A filename can’t contain \\ / : * ? " < > |');
+  if (doc.kind === 'draft') {
+    const problem = renameDraft(doc.id, name);
+    if (problem !== null) {
+      showRenameHint(problem);
+      return;
+    }
+    if (popover.matches(':popover-open')) refreshPopover();
+    showRenameHint(`Renamed to “${name}”`);
     return;
   }
-  if (doc.kind === 'draft') {
-    store.rename(doc.id, name);
-    setSaveState(saveState === 'error' ? 'error' : 'saved');
-    if (!popover.hidden) refreshPopover();
+  const problem = filenameProblem(name);
+  if (problem !== null) {
+    showRenameHint(problem);
     return;
   }
   if (!('move' in doc.handle)) {
     doc.name = name;
     await rememberFile({ handle: doc.handle, name });
     showRenameHint(`Renamed in DraftPane only — on disk the file is still “${doc.handle.name}”`);
-    setSaveState(saveState);
+    setSaveState(saveState, saveError);
     return;
   }
   try {
@@ -615,12 +825,23 @@ async function renameTo(rawName: string): Promise<void> {
     await doc.handle.move!(name);
     doc.name = name;
     await rememberFile({ handle: doc.handle, name });
-    showRenameHint('');
-    setSaveState(saveState);
+    showRenameHint(`Renamed to “${name}” on disk`);
+    setSaveState(saveState, saveError);
     if (folder) void scanFolder();
-  } catch {
-    showRenameHint('Renaming on disk failed — nothing was changed');
+  } catch (error) {
+    showRenameHint(`Renaming on disk failed — ${describeError(error)}. Nothing was changed.`);
   }
+}
+
+/** Renames a browser draft (open or not); returns why the name was refused, or null. */
+function renameDraft(id: string, rawName: string): string | null {
+  const name = rawName.trim();
+  const problem = filenameProblem(name);
+  if (problem !== null) return problem;
+  if (!store.has(id)) return null;
+  store.rename(id, name);
+  if (doc.kind === 'draft' && doc.id === id) setSaveState(saveState, saveError);
+  return null;
 }
 
 function showRenameHint(message: string): void {
@@ -629,40 +850,78 @@ function showRenameHint(message: string): void {
   hint.hidden = message === '';
 }
 
+/** Opens the file menu with the name field focused and the base name selected (after "New"). */
+function promptRename(): void {
+  if (!popover.matches(':popover-open')) {
+    focusRenameOnOpen = true;
+    popover.showPopover();
+    return;
+  }
+  refreshPopover();
+  focusRenameInput();
+}
+
+function focusRenameInput(): void {
+  const input = byId<HTMLInputElement>('rename-input');
+  input.focus();
+  selectBaseName(input);
+}
+
+/** Selects the name without its extension, ready to type over. */
+function selectBaseName(input: HTMLInputElement): void {
+  const dot = input.value.lastIndexOf('.');
+  input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+}
+
 // ── Deleting and clearing browser storage ────────────────────────────────────
 
 /**
- * Deletes a browser draft after confirmation. Only when that draft is the open document
- * does the editor move on (to the most recent remaining draft, or a fresh one if it was
- * the last); deleting any other draft leaves the open document and its pending autosave alone.
+ * Deletes a browser draft at once, with an Undo toast. Only when that draft is the open
+ * document does the editor move on (to the most recent remaining draft, or a fresh one if it
+ * was the last); deleting any other draft leaves the open document and its pending autosave
+ * alone. The file menu stays open, and focus moves to the row that took the deleted one's place.
  */
-async function deleteDraft(id: string): Promise<void> {
-  const draft = store.list().find((d) => d.id === id);
+function deleteDraft(id: string): void {
+  const draft = store.get(id);
   if (!draft) return;
-  const confirmed = await confirmDialog({
-    title: 'Delete this draft?',
-    body: `“${draft.name}” will be permanently removed from browser storage. Files on disk are never touched.`,
-    confirmLabel: 'Delete Draft',
-    danger: true,
-  });
-  // The open document may have changed while the dialog was up; decide from the state now.
-  if (!confirmed || !store.has(id)) return;
-  if (doc.kind === 'draft' && doc.id === id) {
+  const removed: DraftMeta = { ...draft };
+  const wasOpen = doc.kind === 'draft' && doc.id === id;
+  const text = wasOpen ? editor.text : store.read(id);
+  const rows = listRows(byId('draft-list'));
+  const rowIndex = rows.findIndex((row) => row.dataset.key === id);
+  const listFocused = byId('draft-list').contains(document.activeElement);
+  if (wasOpen) {
     saveDraftSoon.cancel();
     store.remove(id);
     showDraft(store.active.id);
+  } else {
+    store.remove(id);
+    if (popover.matches(':popover-open')) refreshPopover();
+  }
+  if (listFocused && popover.matches(':popover-open')) {
+    const next = listRows(byId('draft-list'));
+    next[Math.min(Math.max(rowIndex, 0), next.length - 1)]?.focus();
+  }
+  notify(`Deleted “${removed.name}”`, { label: 'Undo', run: () => void undoDelete(removed, text, wasOpen) });
+}
+
+async function undoDelete(draft: DraftMeta, text: string, wasOpen: boolean): Promise<void> {
+  try {
+    store.restore(draft, text);
+  } catch (error) {
+    notify(`Could not restore “${draft.name}”: ${describeError(error)}`);
     return;
   }
-  store.remove(id);
-  if (popover.matches(':popover-open')) refreshPopover();
+  if (wasOpen) await switchDraft(draft.id);
+  else if (popover.matches(':popover-open')) refreshPopover();
 }
 
 async function clearBrowser(): Promise<void> {
   const drafts = store.list().length;
   const confirmed = await confirmDialog({
-    title: 'Clear DraftPane from this browser?',
-    body: `All ${drafts} browser draft${drafts === 1 ? '' : 's'}, the theme and view settings, and the remembered file and folder links will be removed. Files on disk are never touched.`,
-    confirmLabel: 'Clear from Browser',
+    title: 'Clear browser data?',
+    body: `All ${drafts} browser draft${drafts === 1 ? '' : 's'}, the theme and view settings, and the remembered file and folder links will be removed from this browser. Files on disk are never touched.`,
+    confirmLabel: 'Clear Browser Data',
     danger: true,
   });
   if (!confirmed) return;
@@ -722,6 +981,7 @@ async function checkExternal(): Promise<void> {
       // Clean editor: adopt the disk version without interrupting the user.
       target.savedText = text;
       editor.load(text, true);
+      void refreshPreview();
       setSaveState('saved');
     } else {
       await resolveExternal(target, text);
@@ -732,41 +992,86 @@ async function checkExternal(): Promise<void> {
 }
 
 async function resolveExternal(target: FileDoc, diskText: string): Promise<void> {
-  const reload = await confirmDialog({
+  const choice = await chooseDialog({
     title: 'File changed on disk',
-    body: `“${target.handle.name}” was modified outside DraftPane. Reload from disk, or keep your current draft (saving again will overwrite the file)?`,
+    body: `“${target.handle.name}” was modified outside DraftPane. Reload it from disk (your unsaved edits are lost), keep both (your version becomes a browser draft), or keep your version (saving again overwrites the file)?`,
     confirmLabel: 'Reload from Disk',
-    cancelLabel: 'Keep My Draft',
+    alternateLabel: 'Keep Both',
+    cancelLabel: 'Keep My Version',
+    danger: true,
   });
-  if (reload) {
-    target.savedText = diskText;
-    editor.load(diskText, true);
-    setSaveState('saved');
-  } else {
-    // Keep the draft: adopt the disk state and let the next save overwrite it.
-    target.savedText = diskText;
-    setSaveState('dirty');
-    saveDiskSoon.schedule();
+  if (choice === 'alternate' && !keepCopy(target)) return keepMyVersion(target, diskText);
+  if (choice === 'cancel') return keepMyVersion(target, diskText);
+  target.savedText = diskText;
+  editor.load(diskText, true);
+  void refreshPreview();
+  setSaveState('saved');
+}
+
+/** "Keep Both": the editor's version becomes a browser draft. Returns false if that failed. */
+function keepCopy(target: FileDoc): boolean {
+  const dot = target.name.lastIndexOf('.');
+  const base = dot > 0 ? `${target.name.slice(0, dot)} (my version)${target.name.slice(dot)}` : `${target.name} (my version).md`;
+  try {
+    const copy = store.create(uniqueName(base, store.list().map((d) => d.name)), editor.text);
+    notify(`Saved your version as the draft “${copy.name}”`, { label: 'Show', run: () => void switchDraft(copy.id) });
+    return true;
+  } catch (error) {
+    notify(`Could not keep your version as a draft: ${describeError(error)}`);
+    return false;
   }
+}
+
+function keepMyVersion(target: FileDoc, diskText: string): void {
+  // Adopt the disk state and let the next save overwrite it.
+  target.savedText = diskText;
+  setSaveState('dirty');
+  saveDiskSoon.schedule();
 }
 
 
 
 // ── Modes, view and theme ─────────────────────────────────────────────────────
 
+/** The document `applyMode` last showed; switching surfaces carries the reading place only within one document. */
+let shownDoc: Doc | null = null;
+
 function applyMode(): void {
   const root = document.documentElement;
+  const editorHost = byId('editor');
+  // Taken before anything moves: the source line at the top of what was on screen, and where focus was.
+  const sameDoc = shownDoc === doc;
+  shownDoc = doc;
+  const wasFormatted = !preview.hidden;
+  const wasRaw = root.dataset.view === 'raw';
+  const place = !sameDoc ? null : wasFormatted ? previewTopLine(preview) : editor.topLine();
+  const reading = sameDoc && wasFormatted ? previewVisibleLines(preview) : null;
+  const selectedLine = sameDoc && wasFormatted ? previewSelectionLine(preview) : null;
+  const active = document.activeElement;
+  const focusInDocument = active === null || active === document.body || editorHost.contains(active) || preview.contains(active);
   root.dataset.mode = currentMode;
   root.dataset.view = currentView;
   const formattedVisible = currentMode === 'read' && currentView === 'formatted';
   preview.hidden = !formattedVisible;
-  byId('editor').hidden = formattedVisible;
+  editorHost.hidden = formattedVisible;
   const findFocused = editor.findHasFocus() || previewFind.hasFocus();
   editor.present({ raw: currentView === 'raw', readOnly: currentMode === 'read' });
   toolbar.setEnabled(currentMode === 'write');
-  if (formattedVisible) void refreshPreview();
+  if (formattedVisible) void refreshPreview(!wasFormatted && place !== null ? place : undefined);
   updateEditorWidth();
+  if (!formattedVisible && place !== null && (wasFormatted || wasRaw !== (currentView === 'raw'))) {
+    // Back from the preview (or the font changed with the view): the same text stays on top.
+    // A cursor the reader could not see moves there too, or to a block selected in the preview.
+    const cursor = editor.cursorLine;
+    const offScreen = reading !== null && (cursor < Math.floor(reading.top) || cursor > reading.bottom);
+    editor.revealLine(place, selectedLine ?? (offScreen ? Math.floor(place) : null));
+  }
   if (currentMode === 'write') editor.focus();
+  else if (focusInDocument && !findFocused) {
+    // Focus left behind on the now hidden surface would fall to the page, where keys scroll nothing.
+    if (formattedVisible) preview.focus({ preventScroll: true });
+    else editor.focus();
+  }
   // An open find panel follows the switch between the editor and the rendered preview.
   if (formattedVisible && editor.isFindOpen()) {
     editor.closeFind();
@@ -775,13 +1080,22 @@ function applyMode(): void {
     previewFind.close({ restoreFocus: false });
     editor.reopenFind(findFocused);
   }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
-    option.setAttribute('aria-checked', option.dataset.mode === currentMode ? 'true' : 'false');
-  }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('.view-option')) {
-    option.setAttribute('aria-checked', option.dataset.view === currentView ? 'true' : 'false');
-  }
-  setSaveState(saveState);
+  syncToggle('mode-toggle', currentMode, currentMode === 'write' ? 'read' : 'write', 'Mod-e');
+  syncToggle('view-toggle', currentView, currentView === 'raw' ? 'formatted' : 'raw', 'Mod-Shift-e');
+  setSaveState(saveState, saveError);
+  // The selection word count shows only while the editor is visible.
+  updateStats();
+}
+
+const TOGGLE_LABELS: Record<Mode | View, string> = { write: 'Write', read: 'Read', formatted: 'Formatted', raw: 'Raw' };
+
+/** Shows the current mode or view on its toggle; the name and tooltip say what a press switches to. */
+function syncToggle(id: string, state: Mode | View, next: Mode | View, keys: string): void {
+  const button = byId(id);
+  const label = TOGGLE_LABELS[state];
+  for (const face of button.querySelectorAll<HTMLElement>('.toggle-face')) face.toggleAttribute('data-current', face.dataset.state === state);
+  button.setAttribute('aria-label', `${label}, switch to ${TOGGLE_LABELS[next]}`);
+  button.title = `Switch to ${TOGGLE_LABELS[next]} (${shortcutLabel(keys, IS_MAC)})`;
 }
 
 function setMode(mode: Mode): void {
@@ -797,29 +1111,87 @@ function setView(view: View): void {
 }
 
 function toggleMode(): void {
-  setMode(currentMode === 'read' ? 'write' : 'read');
+  chosenMode = currentMode === 'read' ? 'write' : 'read';
+  setMode(chosenMode);
+}
+
+function toggleView(): void {
+  chosenView = currentView === 'raw' ? 'formatted' : 'raw';
+  setView(chosenView);
 }
 
 let previewGeneration = 0;
+/** The document the preview last rendered. */
+let previewDoc: Doc | null = null;
 
 /**
  * Rendering is async because KaTeX is loaded on demand, so only the latest request may
- * write to the preview. Stale content is cleared first so another document never shows
- * while math is loading.
+ * write to the preview. A different document is cleared first so it never shows while math
+ * is loading; re-rendering the same one (an edit from outside, a ticked task) keeps it and its
+ * scroll position. `line`, when given, is the source line to scroll to once rendered.
  */
-async function refreshPreview(): Promise<void> {
+async function refreshPreview(line?: number): Promise<void> {
   if (preview.hidden) return;
   const generation = ++previewGeneration;
   const source = editor.text;
+  const sameDoc = previewDoc === doc && line === undefined && preview.firstChild !== null;
+  previewDoc = doc;
   if (source === '') {
     preview.replaceChildren(previewPlaceholder('Nothing to read yet.'));
     return;
   }
-  preview.replaceChildren();
+  if (!sameDoc) preview.replaceChildren();
   const html = await renderMarkdown(source);
   if (generation !== previewGeneration || preview.hidden) return;
+  const scrollTop = preview.scrollTop;
   preview.innerHTML = html;
   updateEditorWidth();
+  if (line !== undefined) scrollPreviewToLine(preview, line);
+  else if (sameDoc) preview.scrollTop = scrollTop;
+}
+
+/** Ticking a task checkbox in Read mode ticks its `[ ]` in the source, which then autosaves. */
+async function toggleTask(box: HTMLInputElement): Promise<void> {
+  const { state } = editor.view;
+  const index = Number(box.dataset.taskLine);
+  const line = Number.isInteger(index) && index >= 0 && index < state.doc.lines ? state.doc.line(index + 1) : null;
+  const tick = line ? taskTick(line.text) : null;
+  // The preview no longer matches the source (it changed meanwhile): show it as it is instead.
+  if (line && tick && tick.checked !== box.checked) {
+    const from = line.from + tick.offset;
+    editor.view.dispatch({ changes: { from, to: from + 1, insert: box.checked ? 'x' : ' ' }, userEvent: 'input.toggle' });
+  }
+  const focused = document.activeElement === box;
+  await refreshPreview();
+  // The re-render replaced the checkbox; keep keyboard focus on its replacement.
+  if (focused) preview.querySelector<HTMLInputElement>(`input[data-task-line="${index}"]`)?.focus({ preventScroll: true });
+}
+
+/**
+ * Read mode's own interactions: task checkboxes edit the source, and in-document links
+ * (`#heading`) scroll the preview itself, leaving the page URL alone.
+ */
+function setupPreview(): void {
+  preview.addEventListener('change', (event) => {
+    const box = event.target;
+    if (box instanceof HTMLInputElement && box.type === 'checkbox' && box.dataset.taskLine !== undefined) void toggleTask(box);
+  });
+  preview.addEventListener('click', (event) => {
+    const link = event.target instanceof Element ? event.target.closest('a') : null;
+    const href = link?.getAttribute('href');
+    if (!link || !href?.startsWith('#') || !preview.contains(link)) return;
+    event.preventDefault();
+    const target = anchorTarget(preview, href);
+    if (!target) {
+      if (href === '#' || href === '#top') preview.scrollTop = 0;
+      return;
+    }
+    scrollPreviewTo(preview, target);
+    // Keyboard and screen reader users continue reading from the target.
+    if (!(target instanceof HTMLElement)) return;
+    if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  });
 }
 
 /**
@@ -832,13 +1204,15 @@ function updateEditorWidth(): void {
   if (preview.hidden) return;
   const formulas = displayFormulas();
   for (const { formula } of formulas) formula.style.zoom = '';
-  const padding = horizontalPadding(preview);
+  // The preview spans the canvas; its text column is `--editor-width` wide including an inset
+  // on each side (see styles.css), so widths needed are text widths plus both insets.
+  const padding = 2 * (parseFloat(getComputedStyle(preview).getPropertyValue('--column-inset')) || 24);
   const natural = formulaWidths(formulas);
   const tables = [...preview.querySelectorAll<HTMLTableElement>('table')];
   const tableExtra = tableWidthDeficit(tables);
   let needed = DEFAULT_EDITOR_WIDTH;
   for (const width of natural) needed = Math.max(needed, width + padding);
-  if (tableExtra > 0) needed = Math.max(needed, preview.getBoundingClientRect().width + tableExtra);
+  if (tableExtra > 0) needed = Math.max(needed, preview.clientWidth - horizontalPadding(preview) + padding + tableExtra);
   if (needed > DEFAULT_EDITOR_WIDTH) {
     canvas.style.setProperty('--editor-width', `${Math.ceil(Math.min(needed, canvas.clientWidth))}px`);
   }
@@ -1011,10 +1385,100 @@ function applyTheme(): void {
   const root = document.documentElement;
   if (settings.theme === 'system') delete root.dataset.theme;
   else root.dataset.theme = settings.theme;
+  syncThemeChrome();
   saveSettings(localStorage, settings);
-  if (settingsPopover.matches(':popover-open')) refreshSettingsPopover();
 }
+
+/**
+ * Matches the browser and installed-app title bar (`theme-color`) to a manual theme's page
+ * background, or restores the per-scheme colours for System, and shows the theme on the toggle.
+ */
+function syncThemeChrome(): void {
+  const background = getComputedStyle(document.body).backgroundColor;
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+    // The head script keeps the original (System) colour here before overriding it.
+    const system = (meta.dataset.system ??= meta.content);
+    meta.content = settings.theme === 'system' ? system : background;
+  }
+  const toggle = byId('theme-toggle');
+  const current = THEME_LABELS[settings.theme];
+  const next = THEME_LABELS[nextTheme()];
+  toggle.dataset.pref = settings.theme;
+  toggle.setAttribute('aria-label', `Theme: ${current}, switch to ${next}`);
+  toggle.title = `Theme: ${current} — switch to ${next}`;
+}
+
+const THEME_ORDER: readonly ThemePreference[] = ['system', 'light', 'dark'];
+const THEME_LABELS: Record<ThemePreference, string> = { system: 'System', light: 'Light', dark: 'Dark' };
+
+/** The footer toggle cycles System → Light → Dark → System. */
+function nextTheme(): ThemePreference {
+  return THEME_ORDER[(THEME_ORDER.indexOf(settings.theme) + 1) % THEME_ORDER.length]!;
+}
+
+const wideLayout = window.matchMedia('(min-width: 900px)');
+const touchLayout = window.matchMedia('(pointer: coarse)');
+
+/**
+ * Wide screens: the formatting toolbar sits in the topbar row, so hiding it in Read mode moves
+ * nothing. Touch screens: just above the status bar, so it rests on the on-screen keyboard.
+ * Otherwise: its own row under the topbar.
+ */
+function placeToolbar(): void {
+  const bar = byId('format-toolbar');
+  const topbar = document.querySelector<HTMLElement>('.topbar')!;
+  if (wideLayout.matches) topbar.insertBefore(bar, topbar.querySelector('.controls'));
+  else if (touchLayout.matches) document.querySelector<HTMLElement>('.statusbar')!.before(bar);
+  else topbar.after(bar);
+}
+
+/** App-wide shortcuts for the Settings list, as CodeMirror key specs (alternatives in order). */
+const GLOBAL_SHORTCUTS: readonly { label: string; keys: string[] }[] = [
+  { label: 'Write / Read', keys: ['Mod-e'] },
+  { label: 'Raw Markdown', keys: ['Mod-Shift-e'] },
+  { label: 'Save', keys: ['Mod-s'] },
+  { label: 'Move to disk / Save as…', keys: ['Mod-Shift-s'] },
+  { label: 'Open file', keys: ['Mod-o'] },
+  { label: 'File menu', keys: ['Mod-Shift-o'] },
+  { label: 'Select the whole document', keys: ['Mod-a'] },
+  { label: 'New draft', keys: ['Alt-Shift-n'] },
+  { label: 'Find', keys: ['Mod-f'] },
+  { label: 'Replace', keys: [IS_MAC ? 'Mod-Alt-f' : 'Mod-h'] },
+  { label: 'Next match', keys: ['Mod-g', 'F3'] },
+  { label: 'Previous match', keys: ['Mod-Shift-g', 'Shift-F3'] },
+  { label: 'Close find', keys: ['Escape'] },
+  { label: 'Match case / whole word / regex (in find)', keys: ['Alt-c', 'Alt-w', 'Alt-r'] },
+  { label: 'Continue or end a list (Smart Lists)', keys: ['Enter'] },
+  { label: 'Plain line break in a list (Smart Lists)', keys: ['Shift-Enter'] },
+  { label: 'Nest / un-nest list item (Smart Lists)', keys: ['Tab', 'Shift-Tab'] },
+];
+
+/** Fills the Keyboard shortcuts list in Settings from the global shortcuts and `FORMAT_COMMANDS`. */
+function renderShortcuts(): void {
+  const rows = [...GLOBAL_SHORTCUTS, ...FORMAT_COMMANDS.map((c) => ({ label: c.label, keys: [c.keys] }))];
+  byId('shortcut-list').replaceChildren(
+    ...rows.flatMap(({ label, keys }) => {
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const detail = document.createElement('dd');
+      keys.forEach((key, index) => {
+        const kbd = document.createElement('kbd');
+        kbd.textContent = shortcutLabel(key, IS_MAC);
+        detail.append(...(index > 0 ? [' / ', kbd] : [kbd]));
+      });
+      return [term, detail];
+    }),
+  );
+}
+
 // ── File details popover ──────────────────────────────────────────────────────
+
+/** Above this many drafts plus folder files, the file menu shows its filter field. */
+const FILTER_THRESHOLD = 8;
+/** Folders collapsed by hand while a filter (which expands every match's folders) is active. */
+const filterCollapsed = new Set<string>();
+/** What the folder list last drew; an identical rescan skips the re-render. */
+let folderListKey: string | null = null;
 
 function refreshPopover(): void {
   const name = displayName();
@@ -1030,86 +1494,182 @@ function refreshPopover(): void {
   } else {
     linkRow.hidden = true;
   }
+  renderSaveError();
+  const reopenRow = byId('reopen-row');
+  reopenRow.hidden = pendingReopen === null || doc.kind === 'file';
+  if (pendingReopen) byId('reopen-text').textContent = `Last file: “${pendingReopen.name}”`;
   const changeLocationButton = byId<HTMLButtonElement>('change-location');
   changeLocationButton.hidden = !supportsFileAccess;
-  changeLocationButton.textContent = doc.kind === 'file' ? 'Change Location…' : 'Save to Disk…';
+  changeLocationButton.textContent = doc.kind === 'file' ? 'Save As…' : 'Move to Disk…';
   changeLocationButton.disabled = doc.kind === 'draft' && !isDraftDirty() && editor.text === '';
-  byId('draft-list').replaceChildren(
-    ...store.list().map((draft) =>
-      menuItem(
-        draft.name,
-        timeAgo(draft.updatedAt),
-        doc.kind === 'draft' && doc.id === draft.id,
-        () => {
-          void switchDraft(draft.id);
-        },
-        () => {
-          void deleteDraft(draft.id);
-        },
-      ),
-    ),
-  );
+  changeLocationButton.title = changeLocationButton.disabled
+    ? 'Type something first'
+    : doc.kind === 'file'
+      ? 'Save to a new file; edits then save there'
+      : 'Save as a file on disk; the browser draft becomes that file';
+  renderDrafts();
   const drafts = store.list();
   byId('storage-usage').textContent = `${drafts.length} draft${drafts.length === 1 ? '' : 's'} · ${formatBytes(
     storageBytes(localStorage),
   )}`;
-  byId('danger-zone').hidden = doc.kind !== 'draft';
   showRenameHint(popoverRenameHint());
   renderFolder();
   void scanFolder();
 }
 
+/** While a save is failing, the File section says so and offers the fix. */
+function renderSaveError(): void {
+  const row = byId('save-error-row');
+  row.hidden = saveState !== 'error';
+  if (row.hidden) return;
+  byId('save-error-text').textContent = saveError ?? 'Save failed';
+  byId('save-retry').textContent = doc.kind === 'file' && saveError === PERMISSION_DENIED ? 'Allow Writing' : 'Retry';
+}
+
+function filterQuery(): string {
+  return byId('filter-section').hidden ? '' : byId<HTMLInputElement>('file-filter').value;
+}
+
+function updateFilterVisibility(): void {
+  const section = byId('filter-section');
+  const show = store.list().length + (folder?.files?.length ?? 0) > FILTER_THRESHOLD;
+  if (show === !section.hidden) return;
+  section.hidden = !show;
+  if (!show) byId<HTMLInputElement>('file-filter').value = '';
+}
+
+function renderDrafts(): void {
+  updateFilterVisibility();
+  const query = filterQuery();
+  renderList(
+    byId('draft-list'),
+    store
+      .list()
+      .filter((draft) => matchesQuery(draft.name, query))
+      .map((draft) => draftRow(draft)),
+  );
+  renderFilterEmpty();
+}
+
+function renderFilterEmpty(): void {
+  const query = filterQuery().trim();
+  const empty = byId('filter-empty');
+  empty.hidden = query === '' || popover.querySelector('.draft-item') !== null;
+  if (!empty.hidden) empty.textContent = `No drafts or files match “${query}”`;
+}
+
 const DELETE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>';
 
-/**
- * A row in the draft or folder list; choosing it closes the menu. With `remove`, the row
- * also gets its own delete button beside (not inside) the row button, which closes the
- * menu before running it.
- */
-function menuItem(
-  label: string,
-  detail: string,
-  current: boolean,
-  choose: () => void,
-  remove?: () => void,
-): HTMLLIElement {
+function draftRow(draft: DraftMeta): HTMLLIElement {
+  const item = menuItem({
+    key: draft.id,
+    label: draft.name,
+    detail: timeAgo(draft.updatedAt),
+    current: doc.kind === 'draft' && doc.id === draft.id,
+    choose: () => {
+      void switchDraft(draft.id);
+    },
+  });
+  item.className = 'draft-row';
+  const button = item.querySelector<HTMLButtonElement>('.draft-item')!;
+  button.setAttribute('aria-keyshortcuts', 'Delete F2');
+  // The first line tells similar drafts apart; read (and decode) it only when hovered.
+  button.addEventListener('pointerenter', () => (button.title = draftPreview(draft.id)), { once: true });
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'draft-delete';
+  del.tabIndex = -1;
+  del.title = 'Delete draft (Delete)';
+  del.setAttribute('aria-label', `Delete “${draft.name}”`);
+  del.innerHTML = DELETE_ICON;
+  del.addEventListener('click', () => deleteDraft(draft.id));
+  item.append(del);
+  return item;
+}
+
+function draftPreview(id: string): string {
+  const line = store
+    .read(id)
+    .split('\n', 20)
+    .find((l) => l.trim() !== '')
+    ?.trim();
+  if (line === undefined) return 'Empty draft';
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+}
+
+interface MenuItemOptions {
+  /** Identifies the row across re-renders (draft id or folder path), for keeping focus. */
+  key: string;
+  label: string;
+  detail: string;
+  current: boolean;
+  choose: () => void;
+}
+
+/** A row in the draft or folder list; choosing it closes the menu. */
+function menuItem({ key, label, detail, current, choose }: MenuItemOptions): HTMLLIElement {
   const item = document.createElement('li');
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'draft-item';
+  button.dataset.key = key;
   if (current) button.ariaCurrent = 'true';
   const name = document.createElement('span');
   name.className = 'draft-item-name';
   name.textContent = label;
-  const meta = document.createElement('span');
-  meta.className = 'muted';
-  meta.textContent = detail;
-  button.append(name, meta);
+  button.append(name);
+  if (detail !== '') {
+    const meta = document.createElement('span');
+    meta.className = 'muted';
+    meta.textContent = detail;
+    button.append(meta);
+  }
   button.addEventListener('click', () => {
     popover.hidePopover();
     choose();
   });
   item.append(button);
-  if (remove) {
-    item.className = 'draft-row';
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'draft-delete';
-    del.title = 'Delete draft';
-    del.setAttribute('aria-label', `Delete “${label}”`);
-    del.innerHTML = DELETE_ICON;
-    del.addEventListener('click', () => {
-      popover.hidePopover();
-      remove();
-    });
-    item.append(del);
-  }
   return item;
 }
 
+/** The focusable rows of a draft or folder list (not their delete buttons), in order. */
+function listRows(list: HTMLElement): HTMLElement[] {
+  return [...list.querySelectorAll<HTMLElement>('[data-key]')];
+}
+
+/**
+ * Replaces a list's rows, keeping keyboard focus on the same row (by key, else the row now at
+ * its position) so re-renders and rescans never drop focus to the page. Only one row is a tab
+ * stop: the focused, else the current, else the first.
+ */
+function renderList(list: HTMLElement, items: HTMLElement[]): void {
+  const active = document.activeElement;
+  const focused = active instanceof HTMLElement && list.contains(active) ? active : null;
+  const focusedRow = focused?.closest('li')?.querySelector<HTMLElement>('[data-key]') ?? null;
+  const onDelete = focused?.classList.contains('draft-delete') === true;
+  const index = focusedRow ? listRows(list).indexOf(focusedRow) : -1;
+  list.replaceChildren(...items);
+  const rows = listRows(list);
+  let target: HTMLElement | undefined;
+  if (focusedRow) {
+    target = rows.find((row) => row.dataset.key === focusedRow.dataset.key) ?? rows[Math.min(index, rows.length - 1)];
+  }
+  const stop = target ?? rows.find((row) => row.ariaCurrent === 'true') ?? rows[0];
+  for (const row of rows) row.tabIndex = row === stop ? 0 : -1;
+  if (target) {
+    (onDelete ? (target.parentElement?.querySelector<HTMLElement>('.draft-delete') ?? target) : target).focus();
+  } else {
+    list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
 function renderFolder(): void {
+  updateFilterVisibility();
   byId('folder-section').hidden = folder === null;
-  if (!folder) return;
+  if (!folder) {
+    folderListKey = null;
+    return;
+  }
   const { files, needsPermission, currentPath } = folder;
   byId('folder-name').textContent = folder.handle.name;
   byId('new-folder-file').hidden = needsPermission;
@@ -1117,18 +1677,40 @@ function renderFolder(): void {
   const hint = byId('folder-hint');
   hint.textContent = folderHint(folder);
   hint.hidden = hint.textContent === '';
-  const rows = needsPermission ? [] : folderRows(files ?? [], folder.expanded);
-  byId('folder-list').replaceChildren(
-    ...rows.map((row) => {
-      if (row.kind === 'folder') return folderHeading(row);
-      const current = doc.kind === 'file' && row.entry.path === currentPath;
-      const item = menuItem(row.name, '', current, () => {
-        void openHandle(row.entry.handle);
-      });
-      item.style.setProperty('--depth', String(row.depth));
-      return item;
-    }),
-  );
+  const query = filterQuery();
+  let listing: { files: readonly FolderEntry[]; expanded: ReadonlySet<string> } = { files: files ?? [], expanded: folder.expanded };
+  if (query.trim() !== '') {
+    const filtered = filterFolder(files ?? [], query);
+    for (const path of filterCollapsed) filtered.expanded.delete(path);
+    listing = filtered;
+  }
+  const rows = needsPermission ? [] : folderRows(listing.files, listing.expanded);
+  const current = doc.kind === 'file' ? currentPath : null;
+  const key = [
+    current ?? '',
+    ...rows.map((row) => (row.kind === 'folder' ? `${row.path}/${row.expanded ? '-' : '+'}` : row.entry.path)),
+  ].join('\n');
+  if (key !== folderListKey) {
+    folderListKey = key;
+    renderList(
+      byId('folder-list'),
+      rows.map((row) => {
+        if (row.kind === 'folder') return folderHeading(row);
+        const item = menuItem({
+          key: row.entry.path,
+          label: row.name,
+          detail: '',
+          current: row.entry.path === current,
+          choose: () => {
+            void openHandle(row.entry.handle);
+          },
+        });
+        item.style.setProperty('--depth', String(row.depth));
+        return item;
+      }),
+    );
+  }
+  renderFilterEmpty();
 }
 
 const CHEVRON_ICON = '<svg class="folder-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>';
@@ -1142,7 +1724,7 @@ function folderHeading(row: FolderRow): HTMLLIElement {
   button.type = 'button';
   button.className = 'folder-dir';
   button.ariaExpanded = String(row.expanded);
-  button.dataset.folderPath = row.path;
+  button.dataset.key = row.path;
   button.innerHTML = CHEVRON_ICON + FOLDER_ICON;
   const label = document.createElement('span');
   label.className = 'folder-dir-name';
@@ -1155,11 +1737,128 @@ function folderHeading(row: FolderRow): HTMLLIElement {
 
 function toggleFolder(path: string): void {
   if (!folder) return;
-  if (!folder.expanded.delete(path)) folder.expanded.add(path);
+  // While filtering, every match's folders start expanded; collapsing is tracked separately.
+  const expanded = filterQuery().trim() === '' ? folder.expanded : null;
+  if (expanded) {
+    if (!expanded.delete(path)) expanded.add(path);
+  } else if (!filterCollapsed.delete(path)) {
+    filterCollapsed.add(path);
+  }
   renderFolder();
-  // Re-rendering replaced the heading; keep keyboard focus on it.
-  for (const button of byId('folder-list').querySelectorAll<HTMLButtonElement>('.folder-dir')) {
-    if (button.dataset.folderPath === path) button.focus();
+}
+
+/**
+ * Keyboard navigation in the draft and folder lists: ↑/↓/Home/End move between rows, →/←
+ * expand and collapse folders (or step to a draft's delete button and back), Delete removes
+ * a draft and F2 renames it in place.
+ */
+function onListKeydown(event: KeyboardEvent): void {
+  const list = event.currentTarget;
+  const target = event.target;
+  if (!(list instanceof HTMLElement) || !(target instanceof HTMLElement) || target instanceof HTMLInputElement) return;
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const rows = listRows(list);
+  const row = target.closest('li')?.querySelector<HTMLElement>('[data-key]');
+  const key = row?.dataset.key;
+  if (!row || key === undefined) return;
+  const index = rows.indexOf(row);
+  const isDraft = list.id === 'draft-list';
+  const isFolder = row.classList.contains('folder-dir');
+  const onDelete = target.classList.contains('draft-delete');
+  let next: HTMLElement | null | undefined;
+  switch (event.key) {
+    case 'ArrowDown':
+      next = rows[Math.min(index + 1, rows.length - 1)];
+      break;
+    case 'ArrowUp':
+      next = rows[Math.max(index - 1, 0)];
+      break;
+    case 'Home':
+      next = rows[0];
+      break;
+    case 'End':
+      next = rows.at(-1);
+      break;
+    case 'ArrowRight':
+      if (isFolder && row.ariaExpanded === 'false') toggleFolder(key);
+      else if (isFolder) next = rows[index + 1]?.dataset.key?.startsWith(`${key}/`) ? rows[index + 1] : null;
+      else if (isDraft && !onDelete) next = row.parentElement?.querySelector<HTMLElement>('.draft-delete');
+      break;
+    case 'ArrowLeft':
+      if (onDelete) next = row;
+      else if (isFolder && row.ariaExpanded === 'true') toggleFolder(key);
+      else if (!isDraft) next = rows.find((r) => r.dataset.key === key.slice(0, Math.max(0, key.lastIndexOf('/'))));
+      break;
+    case 'Delete':
+    case 'Backspace':
+      if (!isDraft) return;
+      deleteDraft(key);
+      break;
+    case 'F2':
+      if (!isDraft) return;
+      renameDraftInline(row, key);
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  next?.focus();
+}
+
+/** F2 on a draft row: edit its name in place. Enter or leaving the field saves, Escape cancels. */
+function renameDraftInline(row: HTMLElement, id: string): void {
+  const draft = store.get(id);
+  const item = row.closest('li');
+  if (!draft || !item) return;
+  const input = document.createElement('input');
+  input.className = 'input draft-rename';
+  input.value = draft.name;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', `Rename “${draft.name}”`);
+  for (const child of item.children) (child as HTMLElement).hidden = true;
+  item.prepend(input);
+  input.focus();
+  selectBaseName(input);
+  let done = false;
+  const finish = (save: boolean): void => {
+    if (done) return;
+    if (save) {
+      const problem = renameDraft(id, input.value);
+      if (problem !== null) {
+        input.setCustomValidity(problem);
+        input.reportValidity();
+        return;
+      }
+    }
+    done = true;
+    refreshPopover();
+  };
+  input.addEventListener('input', () => input.setCustomValidity(''));
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === 'Escape') {
+      // Cancel the rename only; the menu stays open.
+      event.preventDefault();
+      event.stopPropagation();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(filenameProblem(input.value.trim()) === null));
+}
+
+/** Filter field: Enter opens the first match, ↓ moves into the lists. */
+function onFilterKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    popover.querySelector<HTMLElement>('.draft-item')?.click();
+  } else if (event.key === 'ArrowDown') {
+    const first = popover.querySelector<HTMLElement>('[data-key]');
+    if (!first) return;
+    event.preventDefault();
+    first.focus();
   }
 }
 
@@ -1189,9 +1888,6 @@ function positionPopover(): void {
 }
 
 function refreshSettingsPopover(): void {
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-theme]')) {
-    option.setAttribute('aria-checked', option.dataset.settingTheme === settings.theme ? 'true' : 'false');
-  }
   for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-mode]')) {
     option.setAttribute('aria-checked', option.dataset.settingMode === settings.defaultMode ? 'true' : 'false');
   }
@@ -1203,6 +1899,9 @@ function refreshSettingsPopover(): void {
       'aria-checked',
       (option.dataset.settingReopen === 'on') === settings.reopenLastFile ? 'true' : 'false',
     );
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-smart-lists]')) {
+    option.setAttribute('aria-checked', (option.dataset.settingSmartLists === 'on') === settings.smartLists ? 'true' : 'false');
   }
   const installButton = byId<HTMLButtonElement>('install-app');
   const installStatus = byId('install-status');
@@ -1231,6 +1930,63 @@ function positionSettingsPopover(): void {
   settingsPopover.style.top = `${Math.round(top)}px`;
 }
 
+/** Keeps an open popover on its anchor when the window, keyboard or its own content resizes. */
+function repositionOpenPopovers(): void {
+  if (popover.matches(':popover-open')) positionPopover();
+  if (settingsPopover.matches(':popover-open')) positionSettingsPopover();
+}
+
+/**
+ * `dvh` follows the on-screen keyboard only where `interactive-widget=resizes-content` is
+ * honoured (Chromium, Firefox); iOS shrinks just the visual viewport, so mirror its height.
+ */
+function setupViewport(): void {
+  const viewport = window.visualViewport;
+  const syncHeight = (): void => {
+    if (!viewport) return;
+    document.documentElement.style.setProperty('--app-height', `${Math.round(viewport.height * viewport.scale)}px`);
+  };
+  syncHeight();
+  viewport?.addEventListener('resize', () => {
+    syncHeight();
+    repositionOpenPopovers();
+  });
+  window.addEventListener('resize', () => {
+    updateEditorWidth();
+    repositionOpenPopovers();
+  });
+  const observer = new ResizeObserver(() => repositionOpenPopovers());
+  observer.observe(popover);
+  observer.observe(settingsPopover);
+}
+
+// ── Print ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Printing always shows the rendered document. When the preview is hidden (Write mode or the
+ * Raw view, where CodeMirror only draws the visible lines) a print-only copy is rendered into
+ * the canvas for the duration of the print. `beforeprint` is synchronous, but `renderMarkdown`
+ * settles within the same task unless it still has to fetch KaTeX.
+ */
+function setupPrint(): void {
+  let printView: HTMLElement | null = null;
+  window.addEventListener('beforeprint', () => {
+    if (!preview.hidden) return;
+    printView?.remove();
+    const view = document.createElement('article');
+    view.className = 'preview print-view';
+    printView = view;
+    canvas.append(view);
+    void renderMarkdown(editor.text).then((html) => {
+      if (printView === view) view.innerHTML = html;
+    });
+  });
+  window.addEventListener('afterprint', () => {
+    printView?.remove();
+    printView = null;
+  });
+}
+
 // ── Drag & drop ───────────────────────────────────────────────────────────────
 
 let dragDepth = 0;
@@ -1239,12 +1995,22 @@ function isFileDrag(event: DragEvent): boolean {
   return event.dataTransfer?.types.includes('Files') === true;
 }
 
+/** What a drop will do, so the overlay can say it before the user lets go. */
+function dropOverlayText(event: DragEvent): string {
+  const count = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file').length;
+  if (count > 1) return `Drop to import ${count} files as browser drafts`;
+  if (supportsFolderAccess) return 'Drop a file or folder to open it — edits save to disk';
+  if (supportsFileAccess) return 'Drop to open — edits save to the file';
+  return 'Drop to import as a browser draft';
+}
+
 function setupDragAndDrop(): void {
   window.addEventListener(
     'dragenter',
     (event) => {
       if (!isFileDrag(event)) return;
       dragDepth++;
+      byId('drop-overlay-text').textContent = dropOverlayText(event);
       byId('drop-overlay').hidden = false;
     },
     { capture: true },
@@ -1265,6 +2031,7 @@ function setupDragAndDrop(): void {
     { capture: true },
   );
   // Capture-phase drop: CodeMirror's own drop handling must not insert the file as text.
+  // Every item is read synchronously here: the DataTransfer is emptied once the event ends.
   window.addEventListener(
     'drop',
     (event) => {
@@ -1273,20 +2040,46 @@ function setupDragAndDrop(): void {
       event.stopPropagation();
       dragDepth = 0;
       byId('drop-overlay').hidden = true;
-      const item = event.dataTransfer?.items[0];
-      if (!item) return;
-      const file = item.getAsFile();
-      const handlePromise = supportsFileAccess ? (item.getAsFileSystemHandle?.() ?? Promise.resolve(null)) : Promise.resolve(null);
-      void openDropped(file, handlePromise);
+      const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file');
+      const [only] = items;
+      if (!only) return;
+      if (items.length === 1) {
+        const isFolder = only.webkitGetAsEntry()?.isDirectory === true;
+        const handlePromise = supportsFileAccess ? (only.getAsFileSystemHandle?.() ?? Promise.resolve(null)) : Promise.resolve(null);
+        void openDropped(only.getAsFile(), isFolder, handlePromise);
+        return;
+      }
+      // Several items: every Markdown file becomes a browser draft (one way, whatever the
+      // browser supports); folders are left out and counted in the summary.
+      const files: File[] = [];
+      let folders = 0;
+      for (const item of items) {
+        const file = item.webkitGetAsEntry()?.isDirectory === true ? null : item.getAsFile();
+        if (file) files.push(file);
+        else folders++;
+      }
+      void importAsDrafts(files, folders);
     },
     { capture: true },
   );
 }
 
-async function openDropped(file: File | null, handlePromise: Promise<FileSystemHandle | null>): Promise<void> {
+async function openDropped(
+  file: File | null,
+  isFolder: boolean,
+  handlePromise: Promise<FileSystemHandle | null>,
+): Promise<void> {
   const handle = await handlePromise.catch(() => null);
   if (isDirectoryHandle(handle)) {
     await openFolder(handle);
+    return;
+  }
+  if (isFolder) {
+    notify(
+      supportsFolderAccess
+        ? `Could not open the folder “${file?.name ?? ''}”`
+        : 'This browser can’t open folders — drop Markdown files instead',
+    );
     return;
   }
   if (!file) return;
@@ -1295,24 +2088,79 @@ async function openDropped(file: File | null, handlePromise: Promise<FileSystemH
     return;
   }
   if (isFileHandle(handle)) await openHandle(handle);
-  else await importAsDraft(file);
+  else await importAsDrafts([file]);
 }
 
 // ── Wiring ────────────────────────────────────────────────────────────────────
 
 function setupChrome(): void {
-  for (const option of document.querySelectorAll<HTMLButtonElement>('.pill-option')) {
-    option.addEventListener('click', () => setMode(option.dataset.mode as Mode));
-  }
-  for (const option of document.querySelectorAll<HTMLButtonElement>('.view-option')) {
-    option.addEventListener('click', () => setView(option.dataset.view as View));
-  }
+  byId('mode-toggle').addEventListener('click', toggleMode);
+  byId('view-toggle').addEventListener('click', toggleView);
+  byId('theme-toggle').addEventListener('click', () => {
+    settings.theme = nextTheme();
+    applyTheme();
+  });
+  // Built on hover, so "last saved" is current when read.
+  byId('file-status').addEventListener('pointerenter', (event) => {
+    (event.currentTarget as HTMLElement).title = statusTooltip();
+  });
+  placeToolbar();
+  wideLayout.addEventListener('change', placeToolbar);
+  touchLayout.addEventListener('change', placeToolbar);
+  for (const group of settingsPopover.querySelectorAll<HTMLElement>('[role="radiogroup"]')) radioGroup(group);
+  renderShortcuts();
 
   popover.addEventListener('toggle', (event: ToggleEvent) => {
-    if (event.newState !== 'open') return;
+    if (event.newState !== 'open') {
+      focusRenameOnOpen = false;
+      // Opened by a shortcut or after "New", the menu has no invoker to hand focus back to.
+      const active = document.activeElement;
+      if ((active === null || active === document.body) && currentMode === 'write') editor.focus();
+      return;
+    }
+    byId<HTMLInputElement>('file-filter').value = '';
+    filterCollapsed.clear();
     showRenameHint('');
     refreshPopover();
     positionPopover();
+    if (focusRenameOnOpen) {
+      focusRenameOnOpen = false;
+      focusRenameInput();
+    } else {
+      popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+    }
+  });
+  const filter = byId<HTMLInputElement>('file-filter');
+  filter.addEventListener('input', () => {
+    filterCollapsed.clear();
+    renderDrafts();
+    renderFolder();
+  });
+  filter.addEventListener('keydown', onFilterKeydown);
+  byId('draft-list').addEventListener('keydown', onListKeydown);
+  byId('folder-list').addEventListener('keydown', onListKeydown);
+  // Tabbing back into a list lands on the row last used.
+  for (const list of [byId('draft-list'), byId('folder-list')]) {
+    list.addEventListener('focusin', (event) => {
+      const row = event.target instanceof HTMLElement ? event.target.closest('li')?.querySelector<HTMLElement>('[data-key]') : null;
+      if (!row) return;
+      for (const other of listRows(list)) other.tabIndex = other === row ? 0 : -1;
+    });
+  }
+  const renameInput = byId<HTMLInputElement>('rename-input');
+  renameInput.addEventListener('focus', () => selectBaseName(renameInput));
+  byId('save-retry').addEventListener('click', () => {
+    // Allowing writing needs this click's user activation, so it is requested right here.
+    if (doc.kind === 'file') void grantAndSave();
+    else saveNow();
+  });
+  byId('reopen-file').addEventListener('click', () => {
+    popover.hidePopover();
+    void reopenRemembered();
+  });
+  byId('loading-cancel').addEventListener('click', () => {
+    supersedeLoads();
+    if (currentMode === 'write') editor.focus();
   });
 
   byId('rename-form').addEventListener('submit', (event) => {
@@ -1331,7 +2179,10 @@ function setupChrome(): void {
     popover.hidePopover();
     void newDraft();
   });
-  byId('export-file').addEventListener('click', () => {
+  const exportButton = byId('export-file');
+  exportButton.textContent = supportsFileAccess ? 'Save a Copy…' : 'Download';
+  exportButton.title = 'Save a separate copy; the open document stays where it is';
+  exportButton.addEventListener('click', () => {
     popover.hidePopover();
     void exportFile();
   });
@@ -1360,28 +2211,18 @@ function setupChrome(): void {
     popover.hidePopover();
     void clearBrowser();
   });
-  byId('delete-draft').addEventListener('click', () => {
-    popover.hidePopover();
-    if (doc.kind === 'draft') void deleteDraft(doc.id);
-  });
 
   settingsPopover.addEventListener('toggle', (event: ToggleEvent) => {
     if (event.newState !== 'open') return;
     refreshSettingsPopover();
     positionSettingsPopover();
   });
-  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-theme]')) {
-    option.addEventListener('click', () => {
-      settings.theme = option.dataset.settingTheme as ThemePreference;
-      applyTheme();
-    });
-  }
+  // A new default applies to documents opened from now on, never to the open one.
   for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-mode]')) {
     option.addEventListener('click', () => {
       settings.defaultMode = option.dataset.settingMode as DefaultModePreference;
       saveSettings(localStorage, settings);
-      currentMode = resolveModeForContent(editor.text, settings.defaultMode);
-      applyMode();
+      chosenMode = null;
       refreshSettingsPopover();
     });
   }
@@ -1389,8 +2230,7 @@ function setupChrome(): void {
     option.addEventListener('click', () => {
       settings.defaultView = option.dataset.settingView as View;
       saveSettings(localStorage, settings);
-      currentView = settings.defaultView;
-      applyMode();
+      chosenView = null;
       refreshSettingsPopover();
     });
   }
@@ -1398,6 +2238,14 @@ function setupChrome(): void {
     option.addEventListener('click', () => {
       settings.reopenLastFile = option.dataset.settingReopen === 'on';
       if (settings.reopenLastFile) saveReopenDismissed(localStorage, false);
+      saveSettings(localStorage, settings);
+      refreshSettingsPopover();
+    });
+  }
+  for (const option of document.querySelectorAll<HTMLButtonElement>('[data-setting-smart-lists]')) {
+    option.addEventListener('click', () => {
+      settings.smartLists = option.dataset.settingSmartLists === 'on';
+      editor.setSmartLists(settings.smartLists);
       saveSettings(localStorage, settings);
       refreshSettingsPopover();
     });
@@ -1428,14 +2276,47 @@ function setupChrome(): void {
   window.addEventListener(
     'keydown',
     (event) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.isComposing) return;
       const key = event.key.toLowerCase();
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.shiftKey && !event.altKey && key === 'e') {
+        event.preventDefault();
+        toggleView();
+        return;
+      }
+      // Document shortcuts; none fire over the confirm dialog or on key repeat.
+      const blocked = event.repeat || byId<HTMLDialogElement>('confirm-dialog').open;
+      if (!mod && event.altKey && event.shiftKey && event.code === 'KeyN') {
+        event.preventDefault();
+        if (!blocked) void newDraft();
+        return;
+      }
+      if (mod && event.shiftKey && !event.altKey && (key === 's' || key === 'o')) {
+        event.preventDefault();
+        if (blocked) return;
+        if (key === 'o') {
+          // Quick switch: the file menu opens focused on the current row.
+          popover.togglePopover();
+        } else if (supportsFileAccess) {
+          popover.hidePopover();
+          void changeLocation();
+        } else {
+          void exportFile();
+        }
+        return;
+      }
+      if (!mod || event.altKey || event.shiftKey) return;
       if (key === 's') {
         event.preventDefault();
         saveNow();
       } else if (key === 'e') {
         event.preventDefault();
         toggleMode();
+      } else if (key === 'o') {
+        event.preventDefault();
+        if (blocked) return;
+        popover.hidePopover();
+        void importFile();
       } else if (key === 'a' && !(event.target instanceof HTMLInputElement) && !byId<HTMLDialogElement>('confirm-dialog').open) {
         // Select the document only, never the surrounding chrome.
         event.preventDefault();
@@ -1448,12 +2329,11 @@ function setupChrome(): void {
 
   // Find shortcuts work wherever focus is. In the rendered preview (Read + Formatted) they
   // search the page, find only: the replace shortcut opens find there.
-  const mac = MOD_KEY === '⌘';
   window.addEventListener(
     'keydown',
     (event) => {
       if (byId<HTMLDialogElement>('confirm-dialog').open) return;
-      const shortcut = findShortcut(event, mac);
+      const shortcut = findShortcut(event, IS_MAC);
       if (!shortcut) return;
       event.preventDefault();
       if (!preview.hidden) {
@@ -1492,7 +2372,9 @@ function setupChrome(): void {
     if (!watcherActive && document.visibilityState === 'visible') void checkExternal();
   });
 
-  window.addEventListener('resize', () => updateEditorWidth());
+  setupViewport();
+  setupPrint();
+  setupPreview();
   void document.fonts.ready.then(() => updateEditorWidth());
   document.fonts.addEventListener('loadingdone', () => updateEditorWidth());
 
@@ -1515,15 +2397,12 @@ async function restoreFileFromLastSession(): Promise<void> {
     await openHandle(handle, name);
     return;
   }
+  pendingReopen = remembered;
+  if (popover.matches(':popover-open')) refreshPopover();
   if (loadReopenDismissed(localStorage)) return;
   notify(
     `“${name}” was open — the browser needs permission to reopen it`,
-    {
-      label: 'Reopen',
-      run: async () => {
-        if (await ensureWritePermission(handle, true)) await openHandle(handle, name);
-      },
-    },
+    { label: 'Reopen', run: () => void reopenRemembered() },
     { onDismiss: () => saveReopenDismissed(localStorage, true) },
   );
 }

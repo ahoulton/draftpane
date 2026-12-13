@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countWords, readingMinutes } from '../src/stats';
+import { countWords, readingLabel, readingMinutes, wordsLabel } from '../src/stats';
 
 describe('countWords', () => {
   it('counts plain prose words', () => {
@@ -25,6 +25,10 @@ describe('countWords', () => {
   it('returns zero for punctuation-only input', () => {
     expect(countWords('# --- ***')).toBe(0);
   });
+
+  it('does not count a ticked task marker as a word', () => {
+    expect(countWords('- [x] first\n- [ ] second\n* [X] third')).toBe(3);
+  });
 });
 
 describe('readingMinutes', () => {
@@ -36,5 +40,23 @@ describe('readingMinutes', () => {
     expect(readingMinutes(200)).toBe(1);
     expect(readingMinutes(201)).toBe(2);
     expect(readingMinutes(0)).toBe(0);
+  });
+});
+
+describe('status bar labels', () => {
+  const en = new Intl.NumberFormat('en-US');
+
+  it('formats word counts with separators, plurals and a selection', () => {
+    expect(wordsLabel(1, null, en)).toBe('1 word');
+    expect(wordsLabel(1234, null, en)).toBe('1,234 words');
+    expect(wordsLabel(0, null, en)).toBe('0 words');
+    expect(wordsLabel(1234, 12, en)).toBe('12 of 1,234 words');
+  });
+
+  it('shows reading time only when there is something to read', () => {
+    expect(readingLabel(0, en)).toBeNull();
+    expect(readingLabel(50, en)).toBe('<1 min read');
+    expect(readingLabel(200, en)).toBe('1 min read');
+    expect(readingLabel(1400, en)).toBe('7 min read');
   });
 });

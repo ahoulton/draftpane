@@ -3,6 +3,7 @@ import {
   ACCEPT,
   chooseFileFallback,
   createUntitledFile,
+  filenameProblem,
   listMarkdownFiles,
   pickFileToOpen,
   setupLaunchQueue,
@@ -283,5 +284,18 @@ describe('createUntitledFile', () => {
     const handle = await createUntitledFile(fakeFolder('notes', tree));
     expect(handle.name).toBe('untitled-3.md');
     expect(Object.keys(tree)).toContain('untitled-3.md');
+  });
+});
+
+describe('filenameProblem', () => {
+  it('accepts ordinary names', () => {
+    expect(filenameProblem('notes (draft) #2.md')).toBeNull();
+  });
+
+  it('refuses empty names and characters disks reject', () => {
+    expect(filenameProblem('')).toBe('Name can’t be empty');
+    for (const name of ['a/b.md', 'a\\b.md', 'a:b.md', 'a?.md', 'a*.md', 'a"b.md', 'a<b>.md', 'a|b.md']) {
+      expect(filenameProblem(name)).toMatch(/can’t contain/);
+    }
   });
 });

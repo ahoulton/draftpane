@@ -2,6 +2,8 @@ export interface Debounced {
   schedule(): void;
   /** Runs the pending call immediately, if any. */
   flush(): void;
+  /** Whether a call is scheduled and has not run yet. */
+  readonly pending: boolean;
   cancel(): void;
 }
 
@@ -24,6 +26,9 @@ export function debounce(fn: () => void, wait: number): Debounced {
     cancel() {
       clearTimeout(timer);
       timer = undefined;
+    },
+    get pending() {
+      return timer !== undefined;
     },
   };
 }

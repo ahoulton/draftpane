@@ -14,7 +14,7 @@ import {
 } from './find';
 import { FIND_REFRESH_MS, LARGE_DOC, LARGE_DOC_INPUT_MS, type FindMemory } from './find-panel';
 import { isMarkedMath } from './math-mark';
-import { createFindPanelDom, panelOverlap, primaryModifier, renderCount, renderOptions, type FindPanelDom } from './find-ui';
+import { createFindPanelDom, optionShortcut, panelOverlap, primaryModifier, renderCount, renderOptions, textColumn, type FindPanelDom } from './find-ui';
 
 /**
  * Find in the rendered preview (Read mode, Formatted view). Replace does not apply: the preview
@@ -293,7 +293,14 @@ export class PreviewFind {
     private readonly preview: HTMLElement,
     private readonly host: HTMLElement,
     private readonly memory: FindMemory,
-  ) {}
+  ) {
+    // Escape while reading (focus on the preview or a control in it) closes find, as in the panel.
+    preview.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.isComposing || !this.ui) return;
+      event.preventDefault();
+      this.close({ restoreFocus: false });
+    });
+  }
 
   get isOpen(): boolean {
     return this.ui !== null;
@@ -401,6 +408,13 @@ export class PreviewFind {
     ui.closeButton.addEventListener('click', () => this.close());
     ui.dom.addEventListener('keydown', (event) => {
       if (event.isComposing) return;
+      const option = optionShortcut(event);
+      if (option) {
+        event.preventDefault();
+        this.typed.flush();
+        patch({ [option]: !this.memory.options[option] });
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         this.close();
@@ -567,7 +581,7 @@ export class PreviewFind {
 
   private measure(): void {
     if (!this.ui) return;
-    this.setOverlap(panelOverlap(this.ui.dom.getBoundingClientRect(), this.preview.getBoundingClientRect()));
+    this.setOverlap(panelOverlap(this.ui.dom.getBoundingClientRect(), textColumn(this.preview, this.preview)));
   }
 
   private setOverlap(overlap: number): void {

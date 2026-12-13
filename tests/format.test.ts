@@ -2,7 +2,7 @@ import { EditorSelection, EditorState } from '@codemirror/state';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorView } from '@codemirror/view';
 import { describe, expect, it } from 'vitest';
-import { FORMAT_COMMANDS, runFormat, shortcutLabel, type FormatId } from '../src/format';
+import { FORMAT_COMMANDS, ariaShortcut, formatKeymap, formatState, runFormat, shortcutLabel, type FormatId } from '../src/format';
 
 function setup(doc: string, anchor: number, head = anchor): EditorView {
   return new EditorView({ state: EditorState.create({ doc, selection: EditorSelection.single(anchor, head), extensions: [markdown({ base: markdownLanguage })] }) });
@@ -337,5 +337,62 @@ describe('registry', () => {
     expect(shortcutLabel('Mod-Shift-x', false)).toBe('Ctrl+Shift+X');
     expect(shortcutLabel('Mod-Shift-x', true)).toBe('⌘⇧X');
     expect(shortcutLabel('Mod-`', false)).toBe('Ctrl+`');
+  });
+});
+
+describe('keyboard shortcuts', () => {
+  function press(keys: string, doc: string, anchor: number, head = anchor): { text: string; announced: string[] } {
+    const announced: string[] = [];
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.single(anchor, head),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          EditorView.updateListener.of((update) => {
+            for (const tr of update.transactions) for (const e of tr.effects) if (e.is(EditorView.announce)) announced.push(e.value);
+          }),
+        ],
+      }),
+    });
+    const binding = formatKeymap().find((b) => b.key === keys)!;
+    expect(binding.run!(view)).toBe(true);
+    return { text: view.state.doc.toString(), announced };
+  }
+
+  it('announces a shortcut that cannot apply instead of failing silently', () => {
+    expect(press('Mod-b', '```\ncode\n```', 5, 7)).toEqual({ text: '```\ncode\n```', announced: ['Bold isn’t available here'] });
+    expect(press('Mod-Alt-1', '| a |\n| - |\n| 1 |', 2)).toEqual({ text: '| a |\n| - |\n| 1 |', announced: ['Heading 1 isn’t available here'] });
+  });
+
+  it('stays quiet when the shortcut formats', () => {
+    expect(press('Mod-b', 'a word', 2, 6)).toEqual({ text: 'a **word**', announced: [] });
+  });
+});
+
+describe('formatState', () => {
+  const at = (id: FormatId, doc: string, anchor: number, head = anchor) => formatState(setup(doc, anchor, head).state, id);
+
+  it('is active only where the command would remove the format', () => {
+    expect(at('bold', 'a **word** b', 6)).toEqual({ available: true, active: true });
+    expect(at('bold', 'a word b', 4)).toEqual({ available: true, active: false });
+    expect(at('link', '[label](https://x.y)', 3)).toEqual({ available: true, active: true });
+  });
+
+  it('treats another heading level or list type as inactive', () => {
+    expect(at('heading2', '## Title', 4).active).toBe(true);
+    expect(at('heading1', '## Title', 4).active).toBe(false);
+    expect(at('bulletList', '1. item', 4).active).toBe(false);
+  });
+
+  it('is unavailable where the command is a no-op or the editor is read-only', () => {
+    expect(at('bold', '```\ncode\n```', 6).available).toBe(false);
+    const readOnly = EditorState.create({ doc: 'word', extensions: [markdown({ base: markdownLanguage }), EditorState.readOnly.of(true)] });
+    expect(formatState(readOnly, 'bold').available).toBe(false);
+  });
+
+  it('labels shortcuts for aria-keyshortcuts', () => {
+    expect(ariaShortcut('Mod-Shift-x', false)).toBe('Control+Shift+X');
+    expect(ariaShortcut('Mod-Alt-1', true)).toBe('Meta+Alt+1');
   });
 });
